@@ -1,0 +1,39 @@
+/**
+ * インフラ共通マテリアル（PALETTE 基準・プロシージャル、外部テクスチャ禁止）
+ *
+ * モジュールレベルの共有インスタンス。破棄はInfrastructure.tsx側では行わない。
+ */
+
+import * as THREE from 'three'
+import { PALETTE } from '../../constants'
+
+export const MAT = {
+  /** 橋のコンクリート（床版・箱桁・barrier・橋脚） */
+  concrete: new THREE.MeshStandardMaterial({
+    color: PALETTE.concrete,
+    roughness: 0.92,
+    metalness: 0.02,
+  }),
+  /** 橋床の道路表面 */
+  road: new THREE.MeshStandardMaterial({
+    color: PALETTE.roadGravel,
+    roughness: 1,
+    metalness: 0,
+  }),
+  /** 橋台・翼壁（石） */
+  stone: new THREE.MeshStandardMaterial({
+    color: PALETTE.stone,
+    roughness: 1,
+    metalness: 0,
+  }),
+  /** 電柱・腕金（instanceColor で色分け: 混凝土柱/木柱） */
+  pole: new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85, metalness: 0.05 }),
+  /** 絶縁体 */
+  insulator: new THREE.MeshStandardMaterial({ color: '#c9cec0', roughness: 0.4, metalness: 0.1 }),
+  /** 電線 */
+  wire: new THREE.MeshStandardMaterial({ color: '#23252a', roughness: 0.55, metalness: 0.35 }),
+  /** 道路デテール（vertexColors: バス停など） */
+  detail: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.02 }),
+  /** カーブパイプ */
+  culvert: new THREE.MeshStandardMaterial({ color: '#8f8d86', roughness: 1, metalness: 0 }),
+}

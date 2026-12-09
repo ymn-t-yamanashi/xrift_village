@@ -1,9 +1,10 @@
 /**
- * 植生: スギ・広葉樹・竹林・芦/葦・草の房・イネ
+ * 植生: スギ・広葉樹・竹林・芦/葦・芝生・イネ
  *
- * - スギのみ幹・樹冠の 2 InstancedMesh（バーク/斑紋テクスチャを各自に
- *   当ててる、draw call 2）。他種は種ごとに InstancedMesh 1つ。
- *   合計 7 ドローコール ≤ 10 予算。
+ * - 木はすべてプロシージャルテクスチャを当てる（幹=バーク、樹冠=斑紋）。
+ *   スギの樹冠は歩行スライン距離で LOD 分割（near=高詳細 / far=低詳細）
+ *   し、幹＋樹冠near＋樹冠far で draw call 3。広葉樹は幹・樹冠で 2。
+ *   竹/芦/草/イネは種ごとに 1つ。合計 9 ドローコール ≤ 10 予算。
  * - テクスチャは makeTextureSet でプロシージャル生成を 1 回だけ
  *   （./vegetation/textures、useMemo）、アンマウント時 dispose。
  * - 配置は決定論的（seeded rejection sampling + jittered grid、
@@ -12,15 +13,19 @@
  * - 風は共有 wind ユニフォーム（../shaders/wind）+ インスタンスごとの
  *   aPhase 属性で頂点シェーダたわみ。幹・樹冠は同じ WindShape を
  *   使うため同一の変位場となり離れない。木は castShadow、草・芦は影なし。
+ *   樹冠・広葉樹は加えて高周数の葉房 flutter（part.flutter）で葉の
+ *   ざわめきを再現する。
  * - instanceMatrix は StaticDrawUsage（配置は読み込み時に一度だけ）。
  */
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo } from 'react'
 import * as THREE from 'three'
+import { ROAD, SPAWN } from '../constants'
 import { applyWind, createWindUniforms, type WindShape, type WindUniforms } from '../shaders/wind'
 import {
   buildBambooGeometry,
-  buildBroadleafGeometry,
+  buildBroadleafCrownGeometry,
+  buildBroadleafTrunkGeometry,
   buildCedarCrownGeometry,
   buildCedarTrunkGeometry,
   buildGrassTuftGeometry,
@@ -34,6 +39,7 @@ import {
   buildGrassLayout,
   buildRiceLayout,
   buildReedLayout,
+  villageEdgeDistance,
   type Placement,
 } from './vegetation/layout'
 import { createVegetationTextures, type VegetationTextures } from './vegetation/textures'
@@ -49,19 +55,31 @@ interface MeshPartSpec {
   castShadow: boolean
   /** プロシージャルテクスチャの割り当て（未指定 = 頂点カラーのみ） */
   texture?: 'bark' | 'foliage'
+  /** 風のたわみに重ねる高周数の葉房 flutter（葉のざわめき。amp はメートル） */
+  flutter?: { amp: number; speed: number }
 }
 
 interface SpeciesSpec {
   name: string
   build: () => Placement[]
   parts: readonly MeshPartSpec[]
+  /** LOD 分割: 歩行スラインから nearDist メートル以内のインスタンスは
+ *  near geometry、それ以外は far geometry（樹冠の密細表現用） */
+  lod?: {
+    nearDist: number
+    near: MeshPartSpec
+    far: MeshPartSpec
+  }
 }
 
 /** 卓越風: 北西→南東（ワールド xz） */
 const WIND_DIR: readonly [number, number] = [0.906, 0.423]
 
 /** スギ: 幹・樹冠で同一形状（同一の変位場を共有） */
-const CEDAR_WIND: WindShape = { amp: 0.1, speed: 0.9, bendExp: 2.6, dir: WIND_DIR }
+const CEDAR_WIND: WindShape = { amp: 0.16, speed: 1.05, bendExp: 2.6, dir: WIND_DIR }
+
+/** 広葉樹: 幹・樹冠で同一形状（同一の変位場を共有） */
+const BROADLEAF_WIND: WindShape = { amp: 0.24, speed: 1.25, bendExp: 2.2, dir: WIND_DIR }
 
 const SPECIES: readonly SpeciesSpec[] = [
   {
@@ -77,28 +95,53 @@ const SPECIES: readonly SpeciesSpec[] = [
         castShadow: true,
         texture: 'bark',
       },
-      {
-        name: 'cedar-crown',
-        buildGeometry: buildCedarCrownGeometry,
+    ],
+    lod: {
+      nearDist: 90,
+      near: {
+        name: 'cedar-crown-near',
+        buildGeometry: () => buildCedarCrownGeometry('near'),
         wind: CEDAR_WIND,
         flatShading: true,
         doubleSided: true,
         castShadow: true,
         texture: 'foliage',
+        flutter: { amp: 0.03, speed: 2.2 },
       },
-    ],
+      far: {
+        name: 'cedar-crown-far',
+        buildGeometry: () => buildCedarCrownGeometry('far'),
+        wind: CEDAR_WIND,
+        flatShading: true,
+        doubleSided: true,
+        castShadow: true,
+        texture: 'foliage',
+        flutter: { amp: 0.03, speed: 2.2 },
+      },
+    },
   },
   {
     name: 'broadleaf',
     build: buildBroadleafLayout,
     parts: [
       {
-        name: 'broadleaf',
-        buildGeometry: buildBroadleafGeometry,
-        wind: { amp: 0.16, speed: 1.1, bendExp: 2.2, dir: WIND_DIR },
+        name: 'broadleaf-trunk',
+        buildGeometry: buildBroadleafTrunkGeometry,
+        wind: BROADLEAF_WIND,
+        flatShading: false,
+        doubleSided: false,
+        castShadow: true,
+        texture: 'bark',
+      },
+      {
+        name: 'broadleaf-crown',
+        buildGeometry: buildBroadleafCrownGeometry,
+        wind: BROADLEAF_WIND,
+        flutter: { amp: 0.03, speed: 2.6 },
         flatShading: true,
         doubleSided: false,
         castShadow: true,
+        texture: 'foliage',
       },
     ],
   },
@@ -109,7 +152,7 @@ const SPECIES: readonly SpeciesSpec[] = [
       {
         name: 'bamboo',
         buildGeometry: buildBambooGeometry,
-        wind: { amp: 0.3, speed: 1.4, bendExp: 1.8, dir: WIND_DIR },
+        wind: { amp: 0.36, speed: 1.4, bendExp: 1.8, dir: WIND_DIR },
         flatShading: true,
         doubleSided: false,
         castShadow: true,
@@ -137,7 +180,7 @@ const SPECIES: readonly SpeciesSpec[] = [
       {
         name: 'grass',
         buildGeometry: buildGrassTuftGeometry,
-        wind: { amp: 0.16, speed: 2.4, bendExp: 1.4, dir: WIND_DIR },
+        wind: { amp: 0.075, speed: 2.9, bendExp: 1.25, dir: WIND_DIR },
         flatShading: false,
         doubleSided: true,
         castShadow: false,
@@ -151,7 +194,7 @@ const SPECIES: readonly SpeciesSpec[] = [
       {
         name: 'rice',
         buildGeometry: buildRiceTuftGeometry,
-        wind: { amp: 0.22, speed: 2.0, bendExp: 1.5, dir: WIND_DIR },
+        wind: { amp: 0.26, speed: 2.0, bendExp: 1.5, dir: WIND_DIR },
         flatShading: false,
         doubleSided: true,
         castShadow: false,
@@ -159,6 +202,15 @@ const SPECIES: readonly SpeciesSpec[] = [
     ],
   },
 ]
+
+/** 歩行スライン（道路中心線/集落縁/spawn）からの距離 — LOD の距離指標 */
+function spineDistance(x: number, z: number): number {
+  return Math.min(
+    Math.abs(z - ROAD.z),
+    villageEdgeDistance(x, z),
+    Math.hypot(x - SPAWN.x, z - SPAWN.z),
+  )
+}
 
 function buildPartMesh(
   placements: readonly Placement[],
@@ -183,6 +235,35 @@ function buildPartMesh(
     material.map = textures.foliage.map
   }
   applyWind(material, wind, part.wind, `xrift-wind-${part.name}`)
+  if (part.flutter) {
+    // 葉房 flutter: 風注入の onBeforeCompile にチェーンし、高周数の微小
+    // 変位を足す（mvPosition は instanceMatrix 適用後のワールド xz）
+    const prevCompile = material.onBeforeCompile
+    const f = part.flutter
+    material.onBeforeCompile = (shader, renderer) => {
+      prevCompile(shader, renderer)
+      shader.uniforms.uFlutterAmp = { value: f.amp }
+      shader.uniforms.uFlutterSpeed = { value: f.speed }
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nuniform float uFlutterAmp;\nuniform float uFlutterSpeed;',
+        )
+        .replace(
+          'mvPosition = modelViewMatrix * mvPosition;',
+          /* glsl */ `
+        {
+          float fy = clamp( transformed.y, 0.0, 1.0 );
+          float fl = sin( uTime * uFlutterSpeed + aPhase * 1.7 + transformed.y * 9.0 ) * 0.6
+                   + sin( uTime * uFlutterSpeed * 1.83 + aPhase * 0.9 + transformed.x * 14.0 ) * 0.4;
+          mvPosition.x += fl * uFlutterAmp * fy;
+          mvPosition.z += fl * uFlutterAmp * 0.7 * fy;
+        }
+        mvPosition = modelViewMatrix * mvPosition;`,
+        )
+    }
+    material.customProgramCacheKey = () => `xrift-wind-${part.name}-flutter`
+  }
 
   const mesh = new THREE.InstancedMesh(geometry, material, placements.length)
   const matrix = new THREE.Matrix4()
@@ -232,6 +313,16 @@ export function Vegetation() {
       if (placements.length === 0) continue
       for (const part of spec.parts) {
         built.push(buildPartMesh(placements, part, wind, textures))
+      }
+      if (spec.lod) {
+        const near: Placement[] = []
+        const far: Placement[] = []
+        for (const p of placements) {
+          if (spineDistance(p.x, p.z) <= spec.lod.nearDist) near.push(p)
+          else far.push(p)
+        }
+        if (near.length > 0) built.push(buildPartMesh(near, spec.lod.near, wind, textures))
+        if (far.length > 0) built.push(buildPartMesh(far, spec.lod.far, wind, textures))
       }
     }
     return built

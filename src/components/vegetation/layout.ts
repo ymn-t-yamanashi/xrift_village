@@ -14,7 +14,9 @@
  *   集落 outskirts（段丘縁から 70m 以内）。
  * - 竹は集落または川のそばに 1〜2 クラスタ。
  * - 芦/葦は川岸の帯（centerline 距離 d ∈ [shoreHalfWidth, +10]）。
- * - 草の房は spawn/集落/道 corridor/川岸 から ~150m 以内のホットスポットのみ。
+ * - 芝生は土（道路/集落）・川底・田んぼを除く全地面を一面に覆う
+ *   （歩行スライン周辺は密、他は疏の 2 段グリッド。短く揃えた芝生。
+ *   雑草は置かない）。
  * - イネは lowland の field（paddy/village/road/river を回避）に畝状に配置。
  */
 import { RIVER, ROAD, SPAWN, VILLAGE, WORLD } from '../../constants'
@@ -50,7 +52,7 @@ function isBlockedTreeZone(zone: Zone): boolean {
   return zone === 'paddy' || zone === 'village' || zone === 'road' || zone === 'river'
 }
 
-function spawnDistance(x: number, z: number): number {
+export function spawnDistance(x: number, z: number): number {
   return Math.hypot(x - SPAWN.x, z - SPAWN.z)
 }
 
@@ -58,7 +60,7 @@ function riverDistance(x: number, z: number): number {
   return Math.abs(x - getRiverCenterX(z))
 }
 
-function villageEdgeDistance(x: number, z: number): number {
+export function villageEdgeDistance(x: number, z: number): number {
   return Math.max(0, Math.hypot(x - VILLAGE.cx, z - VILLAGE.cz) - VILLAGE.radius)
 }
 
@@ -248,41 +250,90 @@ export function buildReedLayout(): Placement[] {
   return out
 }
 
-/** 草の房: spawn/集落/道 corridor/川岸 から ~150m 以内のホットスポット、8〜14k */
+/** 芝生: 土（道路/集落）・川底・田んぼを除く全地面を一面に、72〜84k 房。
+ *  歩行スライン（道路中心線/集落縁/spawn）周辺は 1.35m の密グリッド、
+ *  他は 5m の疏グリッド。短く揃えた芝生（雑草なし）。 */
 export function buildGrassLayout(): Placement[] {
   const rand = mulberry32(WORLD.seed * 31 + 505)
   const out: Placement[] = []
-  const target = 10500 + Math.floor(rand() * 2500)
-  const step = 3.8
+  const target = 72000 + Math.floor(rand() * 12000)
   const half = WORLD.half - 6
-  for (let gx = -half; gx <= half; gx += step) {
-    for (let gz = -half; gz <= half; gz += step) {
-      const x = gx + (rand() - 0.5) * step
-      const z = gz + (rand() - 0.5) * step
-      const nearest = Math.min(
-        spawnDistance(x, z),
-        villageEdgeDistance(x, z),
-        Math.abs(z - ROAD.z),
-        riverDistance(x, z),
+
+  /** 1 箇所を配置: 土・川・田んぼ除外・緩傾斜・水面上。短く揃える（雑草なし） */
+  const tryPlace = (x: number, z: number): void => {
+    if (out.length >= target) return
+    const zone = getZoneAt(x, z)
+    if (zone === 'road' || zone === 'village' || zone === 'river' || zone === 'paddy') return
+    if (getSlopeDegrees(x, z) > 28) return
+    const y = getTerrainHeight(x, z)
+    if (y < getRiverWaterLevel(z) - 0.05) return
+    out.push({
+      x,
+      y,
+      z,
+      rotY: rand() * TAU,
+      scaleXZ: 0.9 + rand() * 0.4,
+      scaleY: 0.14 + rand() * 0.09,
+      phase: rand() * TAU,
+      tint: 0.94 + rand() * 0.12,
+    })
+  }
+
+  // ① 歩行スライン周辺の密なカーペット: 1.35m グリッド
+  const stepDense = 1.35
+  const denseAt = (x: number, z: number): void => {
+    if (x < -half || x > half || z < -half || z > half) return
+    tryPlace(x + (rand() - 0.5) * stepDense, z + (rand() - 0.5) * stepDense)
+  }
+  // 道路肩: |z−ROAD.z| ≤ 26 の帯（全区間）
+  for (let x = -half; x <= half; x += stepDense) {
+    for (let dz = -26; dz <= 26; dz += stepDense) {
+      denseAt(x, ROAD.z + dz)
+    }
+  }
+  // 集落縁: 段丘縁から 26m 以内
+  const spanV = VILLAGE.radius + 26
+  for (let gx = -spanV; gx <= spanV; gx += stepDense) {
+    for (let gz = -spanV; gz <= spanV; gz += stepDense) {
+      const x = VILLAGE.cx + gx
+      const z = VILLAGE.cz + gz
+      if (villageEdgeDistance(x, z) > 26) continue
+      denseAt(x, z)
+    }
+  }
+  // spawn 周辺: r ≤ 26
+  for (let gx = -26; gx <= 26; gx += stepDense) {
+    for (let gz = -26; gz <= 26; gz += stepDense) {
+      const x = SPAWN.x + gx
+      const z = SPAWN.z + gz
+      if (spawnDistance(x, z) > 26) continue
+      denseAt(x, z)
+    }
+  }
+  // 川岸: 川底の外側両岸（d ∈ [30, 44]）
+  for (let z = -half; z <= half; z += stepDense) {
+    const cx = getRiverCenterX(z)
+    for (const side of [-1, 1]) {
+      for (let d = 30; d <= 44; d += stepDense) {
+        denseAt(cx + side * d, z)
+      }
+    }
+  }
+
+  // ② それ以外の全地面を疏に覆う: 5m グリッド（密な領域はスキップ）
+  const stepFar = 5
+  for (let x = -half; x <= half && out.length < target; x += stepFar) {
+    for (let z = -half; z <= half && out.length < target; z += stepFar) {
+      const px = x + (rand() - 0.5) * stepFar
+      const pz = z + (rand() - 0.5) * stepFar
+      const spine = Math.min(
+        Math.abs(pz - ROAD.z),
+        villageEdgeDistance(px, pz),
+        spawnDistance(px, pz),
       )
-      if (nearest > 150) continue
-      const zone = getZoneAt(x, z)
-      if (zone !== 'lowland' && zone !== 'hill') continue
-      const density = 0.1 + 0.85 * valueNoise2D(x * 0.021, z * 0.021, WORLD.seed + 9)
-      if (rand() > density) continue
-      const y = getTerrainHeight(x, z)
-      const h = 0.3 + rand() * 0.5
-      out.push({
-        x,
-        y,
-        z,
-        rotY: rand() * TAU,
-        scaleXZ: 0.8 + rand() * 0.5,
-        scaleY: h,
-        phase: rand() * TAU,
-        tint: 0.85 + rand() * 0.3,
-      })
-      if (out.length >= target) return out
+      const dRiver = riverDistance(px, pz)
+      if (spine <= 27 || (dRiver >= 28 && dRiver <= 46)) continue
+      tryPlace(px, pz)
     }
   }
   return out

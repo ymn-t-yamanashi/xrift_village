@@ -9,6 +9,8 @@
  * - 霧: scene.fog = FogExp2(SKY.horizon 近似, SKY.fogDensity)（遠景の山が霞む程度）
  * - 空中粒子: ~1200 Points / 1 ドローコール、カメラ相対 120m box ラップ（GPU のみ）
  * - 鳥: 8 羽の低ポリシルエット、南東の縁の山上方を群れ旋回（8 ドローコール）
+ * - 足元の土埃: 土の地面（道路・集落）を歩いたときに舞う Points（./FootDust、
+ *   1 ドローコール）
  * - post-process なし（VR performance 優先）
  *
  * integrator 向け:
@@ -22,9 +24,26 @@
 
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
+import { useBeforePhysicsStep } from '@react-three/rapier'
 import * as THREE from 'three'
 import { PALETTE, SKY, SUN, WORLD } from '../constants'
 import { createAirParticleAssets, mulberry32 } from '../shaders/atmosphere'
+import { FootDust } from './FootDust'
+
+/**
+ * 低FPSでのトンネル貫通防止: DevEnvironment は timeStep="vary" のため、
+ * FPS が極端に低いと1ステップの変位がCapsuleコライダより大きくなり、
+ * プレイヤーが地形(trimesh)を貫通して落下する。動かない剛体(PLAYERのみ)
+ * にCCDを有効化し、スイップ検証で貫通を防ぐ。
+ */
+function PhysicsCcdGuard() {
+  useBeforePhysicsStep((world) => {
+    world.forEachRigidBody((rb) => {
+      if (rb.isDynamic() && !rb.isCcdEnabled()) rb.enableCcd(true)
+    })
+  })
+  return null
+}
 
 /** 太陽の方角（directionalLight と粒子 sparkle で共有、正規化済み） */
 const SUN_DIR = new THREE.Vector3(SUN.dir[0], SUN.dir[1], SUN.dir[2]).normalize()
@@ -372,6 +391,8 @@ export function Atmosphere() {
       <FogLayer />
       <AirParticles />
       <BirdFlock />
+      <FootDust />
+      <PhysicsCcdGuard />
     </>
   )
 }

@@ -7,15 +7,20 @@
  * を使い、外部アセットは使わない。乱数は mulberry32(WORLD.seed 由来)。
  *
  * スギ（Cryptomeria japonica）は実写化のため幹・樹冠の 2 geometry に
- * 分割する（Vegetation 側で InstancedMesh 2 つ＝draw call 2）:
- * - buildCedarTrunkGeometry: 背の高い直線的な taper の幹＋根張り。バーク
- *   テクスチャはマテリアル側（./textures）で当てる。
- * - buildCedarCrownGeometry: whorl ごとにノイズ変位させた垂れ下がる
- *   羽状の葉リボン＋tetra フィラー＋頂上のスパイク。細長い楕円-円錐
- *   輪郭（樹冠幅 ≈ 幹高の 20〜25%）、根元暗→先明・上明→下暗の頂点
+ * 分割する（Vegetation 側で幹 1＋樹冠 LOD 2＝draw call 3）:
+ * - buildCedarTrunkGeometry: 背の高い直線的な taper の幹＋根張り＋目視
+ *   可能な枝 14〜18 本（先がやや垂れる taper 円柱）。バークテクスチャは
+ *   マテリアル側（./textures）で当てる。
+ * - buildCedarCrownGeometry(detail): whorl ごとにノイズ変位させた垂れ
+ *   下がる羽状の葉リボン＋tetra フィラー＋頂上のスパイク。'near' は
+ *   高詳細（whorl 22×葉房 8〜11×segs 5＋フィラー 56）、'far' は低詳細。
+ *   Vegetation 側が歩行スラインからの距離で LOD 分割する。細長い楕円-
+ *   円錐輪郭（樹冠幅 ≈ 幹高の 20〜25%）、根元暗→先明・上明→下暗の頂点
  *   カラー。UV は斑紋テクスチャ用（リボン: u=長軸, v=幅）。
  *
- * 他種（広葉/竹/芦/草/イネ）は種ごとにパーツを頂点カラー付きで
+ * 広葉樹も幹（バークテクスチャ）／樹冠（foliage＋頂点カラー）に分割し、
+ * 枝配置は broadleafBranchSpecs() を共有して葉房を枝先に一致させる。
+ * 他種（竹/芦/草/イネ）は種ごとにパーツを頂点カラー付きで
  * 1 geometry へマージし、種 = InstancedMesh 1つ = 1ドローコールを維持。
  * 実写化の方針:
  * - ブレードは弧形状（segment 分割＋curve）で微妙に不規則化。
@@ -82,12 +87,14 @@ export function mergeColoredParts(parts: readonly PartSpec[], rand: Rand): THREE
   const position = new Float32Array(total * 3)
   const normal = new Float32Array(total * 3)
   const color = new Float32Array(total * 3)
+  const uv = new Float32Array(total * 2)
   const tint = new THREE.Color()
 
   let offset = 0
   for (const { g, part, colors } of prepared) {
     const pos = g.getAttribute('position') as THREE.BufferAttribute
     const nor = g.getAttribute('normal') as THREE.BufferAttribute | null
+    const uva = g.getAttribute('uv') as THREE.BufferAttribute | null
     const count = pos.count
     const jitter = part.faceJitter ?? 0
     for (let face = 0; face < count; face += 3) {
@@ -104,6 +111,11 @@ export function mergeColoredParts(parts: readonly PartSpec[], rand: Rand): THREE
           normal[o + 2] = nor.getZ(v)
         } else {
           normal[o + 1] = 1
+        }
+        const o2 = (offset + v) * 2
+        if (uva) {
+          uv[o2] = uva.getX(v)
+          uv[o2 + 1] = uva.getY(v)
         }
         if (colors) {
           color[o] = colors[v * 3] * shade
@@ -123,6 +135,57 @@ export function mergeColoredParts(parts: readonly PartSpec[], rand: Rand): THREE
   out.setAttribute('position', new THREE.BufferAttribute(position, 3))
   out.setAttribute('normal', new THREE.BufferAttribute(normal, 3))
   out.setAttribute('color', new THREE.BufferAttribute(color, 3))
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+  return out
+}
+
+interface UVPartSpec {
+  geometry: THREE.BufferGeometry
+  matrix?: THREE.Matrix4
+}
+
+/** 複数パーツを UV 付きのまま非インデックスジオメトリへマージする（バーク等のテクスチャ用） */
+function mergeUVParts(parts: readonly UVPartSpec[]): THREE.BufferGeometry {
+  let total = 0
+  const prepared = parts.map((part) => {
+    const g = part.geometry.index ? part.geometry.toNonIndexed() : part.geometry.clone()
+    if (part.matrix) g.applyMatrix4(part.matrix)
+    total += g.getAttribute('position').count
+    return g
+  })
+  const position = new Float32Array(total * 3)
+  const normal = new Float32Array(total * 3)
+  const uv = new Float32Array(total * 2)
+  let offset = 0
+  for (const g of prepared) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute
+    const nor = g.getAttribute('normal') as THREE.BufferAttribute | null
+    const u = g.getAttribute('uv') as THREE.BufferAttribute | null
+    const count = pos.count
+    for (let v = 0; v < count; v++) {
+      const o3 = (offset + v) * 3
+      const o2 = (offset + v) * 2
+      position[o3] = pos.getX(v)
+      position[o3 + 1] = pos.getY(v)
+      position[o3 + 2] = pos.getZ(v)
+      if (nor) {
+        normal[o3] = nor.getX(v)
+        normal[o3 + 1] = nor.getY(v)
+        normal[o3 + 2] = nor.getZ(v)
+      } else {
+        normal[o3 + 1] = 1
+      }
+      if (u) {
+        uv[o2] = u.getX(v)
+        uv[o2 + 1] = u.getY(v)
+      }
+    }
+    offset += count
+  }
+  const out = new THREE.BufferGeometry()
+  out.setAttribute('position', new THREE.BufferAttribute(position, 3))
+  out.setAttribute('normal', new THREE.BufferAttribute(normal, 3))
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
   return out
 }
 
@@ -160,12 +223,14 @@ function bladeMatrix(yaw: number, tilt: number, x: number, y: number, z: number)
 }
 
 /**
- * スギの幹: 直線で高瘦な taper 筒＋根張りのこぶ。
- * y ∈ [0, 0.95]、root flare は底リングのみ拡大。UV は u=周方向,
- * v=高さ方向（バークテクスチャの repeat はテクスチャ側で設定済み）。
+ * スギの幹: 直線で高瘦な taper 筒＋根張りのこぶ＋目視可能な枝。
+ * y ∈ [0, 0.95]、root flare は底リングのみ拡大。枝は y 0.3〜0.8 から
+ * 外側へ放射し、先がやや垂れる。UV は u=周方向, v=高さ方向（バーク
+ * テクスチャの repeat はテクスチャ側で設定済み）。
  */
 export function buildCedarTrunkGeometry(): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(0.006, 0.032, 0.95, 7, 3)
+  const rand = mulberry32(WORLD.seed * 977 + 17)
+  const g = new THREE.CylinderGeometry(0.006, 0.032, 0.95, 9, 5)
   const pos = g.getAttribute('position') as THREE.BufferAttribute
   for (let i = 0; i < pos.count; i++) {
     if (pos.getY(i) < -0.46) {
@@ -176,7 +241,25 @@ export function buildCedarTrunkGeometry(): THREE.BufferGeometry {
   }
   pos.needsUpdate = true
   g.translate(0, 0.475, 0)
-  return g
+
+  // 目視可能な枝: 根は幹の軸に埋め込み、外側へ放射して先がやや垂れる
+  const parts: UVPartSpec[] = [{ geometry: g }]
+  const branchCount = 14 + Math.floor(rand() * 5) // 14〜18
+  for (let i = 0; i < branchCount; i++) {
+    const y = 0.3 + (i / (branchCount - 1)) * 0.5 + (rand() - 0.5) * 0.05
+    const yaw = rand() * Math.PI * 2
+    const len = 0.06 + rand() * 0.08
+    const rBase = 0.0055 - (y - 0.3) * 0.005 // 下ほど太い
+    // 垂直からの傾き 100〜118°（水平よりやや下＝垂れ）
+    const theta = 1.75 + rand() * 0.32
+    const branch = new THREE.CylinderGeometry(0.0015, rBase, len, 5, 1, true)
+    branch.translate(0, len / 2, 0)
+    const m = new THREE.Matrix4().makeRotationY(yaw)
+    m.multiply(new THREE.Matrix4().makeRotationZ(theta))
+    m.setPosition(0, y, 0)
+    parts.push({ geometry: branch, matrix: m })
+  }
+  return mergeUVParts(parts)
 }
 
 /**
@@ -188,9 +271,9 @@ export function buildCedarTrunkGeometry(): THREE.BufferGeometry {
  *   横流れをノイズ変位させ、whorl ごとに重なり隙間を作る。
  * - 頂点カラー: whorl tone（cedarDark↔cedarLight）、根元暗→先明、
  *   下 whorl 暗→上明、加えてランダムジッター。
- * - triangle 数: ≈ 700（模板予算 2k に対して余裕）。
+ * - triangle 数: 'near' ≈ 2.3k / 'far' ≈ 950（歩行スライン距離で LOD 分割）。
  */
-export function buildCedarCrownGeometry(): THREE.BufferGeometry {
+export function buildCedarCrownGeometry(detail: 'near' | 'far'): THREE.BufferGeometry {
   const rand = mulberry32(WORLD.seed * 977 + 13)
   const pos: number[] = []
   const col: number[] = []
@@ -214,14 +297,14 @@ export function buildCedarCrownGeometry(): THREE.BufferGeometry {
     Math.pow(Math.max(0, Math.sin(Math.PI * (0.16 + 0.84 * t))), 1.05) * (1 - 0.1 * t)
 
   // --- 垂れ下がる葉リボンの whorl ---
-  const whorls = 11
+  const whorls = detail === 'near' ? 22 : 14
   for (let w = 0; w < whorls; w++) {
     const t = w / (whorls - 1)
     const y = y0 + t * (1 - y0 - 0.02)
     const r = Math.max(R * prof(t), 0.012)
     const tone = 0.12 + rand() * 0.42 // whorl ごとに青緑の明度差
     const shadeY = 0.64 + 0.52 * t // 下暗 → 上明
-    const fronds = 5 + Math.floor(rand() * 4) // 5〜8
+    const fronds = (detail === 'near' ? 8 : 6) + Math.floor(rand() * 4) // near 8〜11 / far 6〜9
     const yaw0 = rand() * Math.PI * 2
     for (let f = 0; f < fronds; f++) {
       const yaw = yaw0 + (f / fronds) * Math.PI * 2 + (rand() - 0.5) * 0.8
@@ -229,9 +312,9 @@ export function buildCedarCrownGeometry(): THREE.BufferGeometry {
       const sz = Math.sin(yaw)
       const tx = -sz // 水平接線（リボンの幅方向）
       const tz = cx
-      const L = r * (0.8 + rand() * 0.45) // 葉房の長さ
-      const W = L * (0.2 + rand() * 0.12) // 最大幅
-      const segs = 4
+      const L = r * (0.85 + rand() * 0.5) // 葉房の長さ
+      const W = L * (0.26 + rand() * 0.14) // 最大幅（葉房を明確にするため広め）
+      const segs = detail === 'near' ? 5 : 4
       // 断面積を事前計算（外側へ伸びて先が垂れるパス＋ランダム変位）
       const ax: number[] = []
       const ay: number[] = []
@@ -240,9 +323,10 @@ export function buildCedarCrownGeometry(): THREE.BufferGeometry {
       for (let k = 0; k <= segs; k++) {
         const u = k / segs
         const d = L * Math.pow(u, 0.8) * (1 + (rand() - 0.5) * 0.14)
-        const yo = L * (0.42 * u - Math.pow(u, 2.6)) + (rand() - 0.5) * 0.08 * L
+        const yo = L * (0.36 * u - Math.pow(u, 2.4)) + (rand() - 0.5) * 0.08 * L
         const to = (rand() - 0.5) * 0.4 * L * u
-        const ww = W * Math.pow(1 - u * 0.92, 0.7) * (0.55 + 0.45 * rand())
+        const saw = k % 2 === 0 ? 1.12 : 0.88 // 葉房の縁を鋸牙状に
+        const ww = W * Math.pow(1 - u * 0.97, 0.7) * (0.55 + 0.45 * rand()) * saw
         ax.push(cx * 0.012 + cx * d + tx * to)
         ay.push(y + yo)
         az.push(sz * 0.012 + sz * d + tz * to)
@@ -282,7 +366,7 @@ export function buildCedarCrownGeometry(): THREE.BufferGeometry {
   const v = new THREE.Vector3()
   const sv = new THREE.Vector3()
   const pv = new THREE.Vector3()
-  for (let i = 0; i < 22; i++) {
+  for (let i = 0; i < (detail === 'near' ? 56 : 26); i++) {
     const t = rand()
     const y = y0 + t * (0.95 - y0)
     const rr = R * prof(t) * (0.35 + rand() * 0.6)
@@ -348,29 +432,93 @@ export function buildCedarCrownGeometry(): THREE.BufferGeometry {
   return out
 }
 
-/** 広葉樹: 幹 + ノイズ変位イコサヘドロン3個の樹冠（broadleaf 系） */
-export function buildBroadleafGeometry(): THREE.BufferGeometry {
+/** 広葉樹の枝配置（幹と樹冠で共有: 樹冠の葉房を枝先に一致させるため） */
+interface BroadleafBranch {
+  yaw: number
+  yBase: number
+  el: number
+  len: number
+}
+
+function broadleafBranchSpecs(): BroadleafBranch[] {
+  const rand = mulberry32(WORLD.seed * 977 + 31)
+  const out: BroadleafBranch[] = []
+  const branches = 9
+  for (let i = 0; i < branches; i++) {
+    out.push({
+      yaw: (i / branches) * Math.PI * 2 + (rand() - 0.5) * 0.9,
+      yBase: 0.34 + rand() * 0.2,
+      el: 0.55 + rand() * 0.6, // 仰角 32〜66°
+      len: 0.16 + rand() * 0.14,
+    })
+  }
+  return out
+}
+
+function branchDirection(b: BroadleafBranch, out: THREE.Vector3): THREE.Vector3 {
+  return out.set(
+    Math.cos(b.yaw) * Math.cos(b.el),
+    Math.sin(b.el),
+    Math.sin(b.yaw) * Math.cos(b.el),
+  )
+}
+
+/** 広葉樹の幹: taper 筒＋目視可能な枝 9 本＋枝先小枝 2 本ずつ（バークテクスチャ、UV マージ） */
+export function buildBroadleafTrunkGeometry(): THREE.BufferGeometry {
+  const rand = mulberry32(WORLD.seed * 977 + 37)
+  const parts: UVPartSpec[] = []
+  const trunk = new THREE.CylinderGeometry(0.016, 0.045, 0.58, 8, 3)
+  trunk.translate(0, 0.29, 0)
+  parts.push({ geometry: trunk })
+  const up = new THREE.Vector3(0, 1, 0)
+  const dir = new THREE.Vector3()
+  const twigDir = new THREE.Vector3()
+  const q = new THREE.Quaternion()
+  const base = new THREE.Vector3()
+  const tip = new THREE.Vector3()
+  const one = new THREE.Vector3(1, 1, 1)
+  for (const b of broadleafBranchSpecs()) {
+    branchDirection(b, dir)
+    q.setFromUnitVectors(up, dir)
+    base.set(0, b.yBase, 0)
+    const m = new THREE.Matrix4()
+    const branch = new THREE.CylinderGeometry(0.0035, 0.011, b.len, 5, 1, true)
+    branch.translate(0, b.len / 2, 0)
+    m.compose(base, q, one)
+    parts.push({ geometry: branch, matrix: m })
+    // 枝先の小枝 2 本（枝よりさらに上向きへ開く）
+    tip.copy(base).addScaledVector(dir, b.len)
+    for (let t = 0; t < 2; t++) {
+      const tYaw = b.yaw + (t === 0 ? 0.5 : -0.55) + (rand() - 0.5) * 0.5
+      const tEl = b.el + 0.3 + rand() * 0.35
+      const tLen = 0.06 + rand() * 0.05
+      twigDir.set(
+        Math.cos(tYaw) * Math.cos(tEl),
+        Math.sin(tEl),
+        Math.sin(tYaw) * Math.cos(tEl),
+      )
+      const q2 = new THREE.Quaternion().setFromUnitVectors(up, twigDir)
+      const m2 = new THREE.Matrix4()
+      const twig = new THREE.CylinderGeometry(0.0018, 0.004, tLen, 4, 1, true)
+      twig.translate(0, tLen / 2, 0)
+      m2.compose(tip, q2, one)
+      parts.push({ geometry: twig, matrix: m2 })
+    }
+  }
+  return mergeUVParts(parts)
+}
+
+/** 広葉樹の樹冠: 枝先・頂・中间のノイズ変位イコサヘドロン葉房（foliage＋頂点カラー、UV 付き） */
+export function buildBroadleafCrownGeometry(): THREE.BufferGeometry {
   const rand = mulberry32(WORLD.seed * 977 + 29)
-  const trunk = new THREE.CylinderGeometry(0.014, 0.034, 0.52, 5)
-  trunk.translate(0, 0.26, 0)
-  const parts: PartSpec[] = [
-    {
-      geometry: trunk,
-      color: PALETTE.houseWood,
-      faceJitter: 0.1,
-      gradient: { base: PALETTE.houseWoodDark, tip: PALETTE.houseWood, exponent: 1 },
-    },
-  ]
-  const blobs = [
-    { r: 0.3, x: 0, y: 0.66, z: 0 },
-    { r: 0.2, x: 0.17, y: 0.52, z: 0.1 },
-    { r: 0.17, x: -0.16, y: 0.8, z: -0.09 },
-  ]
+  const parts: PartSpec[] = []
   const fieldCrop = new THREE.Color(PALETTE.fieldCrop)
   const forestFloor = new THREE.Color(PALETTE.forestFloor)
   const broad = new THREE.Color(PALETTE.broadleaf)
-  blobs.forEach((b, bi) => {
-    const g = new THREE.IcosahedronGeometry(b.r, 1)
+  const tmp = new THREE.Color()
+  /** ノイズ変位イコサヘドロン葉房（斑紋 + 上明・下暗） */
+  const cluster = (x: number, y: number, z: number, r: number, seed2: number, detail = 1) => {
+    const g = new THREE.IcosahedronGeometry(r, detail)
     // 方向ベースのノイズ変位（重複頂点でも同じ値 → 割れなし）
     const pos = g.getAttribute('position') as THREE.BufferAttribute
     const v = new THREE.Vector3()
@@ -379,28 +527,26 @@ export function buildBroadleafGeometry(): THREE.BufferGeometry {
       const n = v.clone().normalize()
       const d =
         1 +
-        0.4 *
+        0.46 *
           (valueNoise2D(
-            n.x * 3.1 + b.x * 7.3 + bi * 11,
-            n.z * 3.1 + n.y * 2.3 + b.y * 5.1,
-            WORLD.seed + 31,
+            n.x * 3.1 + x * 7.3 + seed2 * 0.01,
+            n.z * 3.1 + n.y * 2.3 + y * 5.1,
+            seed2,
           ) -
             0.5) *
           2
       pos.setXYZ(i, v.x * d, v.y * d * 0.92, v.z * d)
     }
     pos.needsUpdate = true
-    g.translate(b.x, b.y, b.z)
-    const seed2 = WORLD.seed + 77 + bi * 13
-    const tmp = new THREE.Color()
+    g.translate(x, y, z)
     parts.push({
       geometry: g,
       color: PALETTE.broadleaf,
       faceJitter: 0.12,
-      colorFn: (x, y, z) => {
+      colorFn: (px, py, pz) => {
         // 斑紋ノイズ + 上明・下暗（影側）
-        const n = valueNoise2D(x * 9.3 + z * 4.1, y * 8.7 - z * 5.3, seed2)
-        const h = THREE.MathUtils.clamp((y - 0.35) / 0.6, 0, 1)
+        const n = valueNoise2D(px * 9.3 + pz * 4.1, py * 8.7 - pz * 5.3, seed2)
+        const h = THREE.MathUtils.clamp((py - 0.35) / 0.6, 0, 1)
         tmp
           .copy(broad)
           .lerp(fieldCrop, 0.12 + 0.5 * h * (0.45 + n))
@@ -408,7 +554,37 @@ export function buildBroadleafGeometry(): THREE.BufferGeometry {
         return tmp.multiplyScalar(0.8 + 0.4 * n)
       },
     })
-  })
+  }
+  // 枝先の葉房（幹の枝と同一配置）
+  const dir = new THREE.Vector3()
+  let i = 0
+  for (const b of broadleafBranchSpecs()) {
+    branchDirection(b, dir)
+    const reach = b.len + 0.02
+    cluster(
+      dir.x * reach,
+      b.yBase + dir.y * reach,
+      dir.z * reach,
+      0.1 + rand() * 0.06,
+      WORLD.seed + 77 + i * 13,
+    )
+    i++
+  }
+  // 樹冠のてっぺん
+  cluster(0.01, 0.74, -0.01, 0.17, WORLD.seed + 77 + 91)
+  // 中间のフィラー（輪郭を破綻させる小房）
+  for (let f = 0; f < 5; f++) {
+    const yaw = rand() * Math.PI * 2
+    const rr = 0.05 + rand() * 0.1
+    cluster(
+      Math.cos(yaw) * rr,
+      0.5 + rand() * 0.22,
+      Math.sin(yaw) * rr,
+      0.05 + rand() * 0.04,
+      WORLD.seed + 300 + f * 7,
+      0,
+    )
+  }
   return mergeColoredParts(parts, rand)
 }
 
@@ -489,32 +665,32 @@ export function buildReedGeometry(): THREE.BufferGeometry {
   return mergeColoredParts(parts, rand)
 }
 
-/** 草の房: 弧状ブレード5枚（lowlandGrass 根元暗 → 先明・黄緑） */
+/** 芝生の房: 短く揃ったブレード8枚（lowlandGrass 根元暗 → 先明）。雑草ではなく芝生 */
 export function buildGrassTuftGeometry(): THREE.BufferGeometry {
   const rand = mulberry32(WORLD.seed * 977 + 83)
   const parts: PartSpec[] = []
-  const blades = 5
+  const blades = 8
   const lowland = new THREE.Color(PALETTE.lowlandGrass)
   const bank = new THREE.Color(PALETTE.bankGrass)
   const crop = new THREE.Color(PALETTE.fieldCrop)
   for (let i = 0; i < blades; i++) {
-    const yaw = (i / blades) * Math.PI * 2 + (rand() - 0.5) * 1.1
-    const b = lowland.clone().lerp(bank, rand()).multiplyScalar(0.62 + rand() * 0.16)
-    const t = lowland.clone().lerp(crop, 0.35 + rand() * 0.35).multiplyScalar(1 + rand() * 0.2)
+    const yaw = (i / blades) * Math.PI * 2 + (rand() - 0.5) * 0.7
+    const b = lowland.clone().lerp(bank, rand() * 0.5).multiplyScalar(0.6 + rand() * 0.1)
+    const t = lowland.clone().lerp(crop, 0.3 + rand() * 0.3).multiplyScalar(1.02 + rand() * 0.16)
     parts.push({
-      geometry: bladeGeometry(0.04 + rand() * 0.015, 0.85 + rand() * 0.15, 0.08, {
-        segments: 2,
-        curve: 0.24,
+      geometry: bladeGeometry(0.022 + rand() * 0.008, 0.7 + rand() * 0.35, 0.15, {
+        segments: 1,
+        curve: 0.25,
       }),
       color: b,
-      faceJitter: 0.1,
-      gradient: { base: b, tip: t, exponent: 1.15 },
+      faceJitter: 0.08,
+      gradient: { base: b, tip: t, exponent: 1.1 },
       matrix: bladeMatrix(
         yaw,
-        0.12 + rand() * 0.26,
-        (rand() - 0.5) * 0.04,
+        0.26 + rand() * 0.36,
+        (rand() - 0.5) * 0.05,
         0,
-        (rand() - 0.5) * 0.04,
+        (rand() - 0.5) * 0.05,
       ),
     })
   }

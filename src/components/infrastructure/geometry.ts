@@ -7,6 +7,10 @@
  */
 
 import * as THREE from 'three'
+import { addWorldUVs } from '../../utils/worlduv'
+
+/** インフラテクスチャ密度: 0.5 UV/m（1タイル = 2m） */
+const INFRA_UV_PER_M = 0.5
 
 export interface GeoPart {
   geometry: THREE.BufferGeometry
@@ -44,6 +48,7 @@ export function mergeParts(parts: readonly GeoPart[]): THREE.BufferGeometry {
   out.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   if (normals.length > 0) out.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
   if (hasColor) out.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  addWorldUVs(out, INFRA_UV_PER_M)
   return out
 }
 
@@ -118,6 +123,7 @@ export function buildProfileStrip(
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   geo.computeVertexNormals()
+  addWorldUVs(geo, INFRA_UV_PER_M)
   return geo
 }
 

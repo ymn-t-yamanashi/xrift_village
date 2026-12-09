@@ -7,6 +7,7 @@
  */
 
 import * as THREE from 'three'
+import { addWorldUVs } from '../../utils/worlduv'
 
 export type Vec3 = readonly [number, number, number]
 
@@ -18,6 +19,9 @@ export interface Xform {
 }
 
 const UNIT_SCALE: Vec3 = [1, 1, 1]
+
+/** 村テクスチャ密度: 0.5 UV/m（1タイル = 2m） */
+export const VILLAGE_UV_PER_M = 0.5
 
 const _euler = new THREE.Euler()
 const _quat = new THREE.Quaternion()
@@ -132,6 +136,7 @@ export class GeoBucket {
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3))
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nrm, 3))
+    addWorldUVs(g, VILLAGE_UV_PER_M)
     g.computeBoundingSphere()
     return g
   }

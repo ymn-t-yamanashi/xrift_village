@@ -11,6 +11,7 @@ import { useEffect, useMemo } from 'react'
 import * as THREE from 'three'
 import { PALETTE } from '../constants'
 import { buildVillage } from './village/buildVillage'
+import { createVillageTextures } from './village/textures'
 import { MATERIAL_KEYS, type MatKey } from './village/types'
 
 const MAT_COLOR: Record<MatKey, string> = {
@@ -39,28 +40,36 @@ const MAT_ROUGHNESS: Record<MatKey, number> = {
 
 export function Village() {
   const build = useMemo(() => buildVillage(), [])
+  const textures = useMemo(() => createVillageTextures(), [])
 
   const materials = useMemo(() => {
     const out = {} as Record<MatKey, THREE.MeshStandardMaterial>
     for (const key of MATERIAL_KEYS) {
-      out[key] = new THREE.MeshStandardMaterial({
+      const set = textures[key]
+      const mat = new THREE.MeshStandardMaterial({
         color: MAT_COLOR[key],
         roughness: MAT_ROUGHNESS[key],
         metalness: 0,
         flatShading: true,
+        map: set.map,
+        normalMap: set.normalMap,
+        roughnessMap: set.roughnessMap,
       })
+      mat.normalScale.set(0.9, 0.9)
+      out[key] = mat
     }
     return out
-  }, [])
+  }, [textures])
 
   useEffect(() => {
     return () => {
       for (const key of MATERIAL_KEYS) {
         build.geometries[key].dispose()
         materials[key].dispose()
+        textures[key].dispose()
       }
     }
-  }, [build, materials])
+  }, [build, materials, textures])
 
   return (
     <group name="village">

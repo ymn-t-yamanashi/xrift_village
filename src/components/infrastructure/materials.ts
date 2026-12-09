@@ -6,6 +6,15 @@
 
 import * as THREE from 'three'
 import { PALETTE } from '../../constants'
+import { createInfraTextures } from './textures'
+
+const TEX = createInfraTextures()
+
+const wire = (mat: THREE.MeshStandardMaterial, set: ReturnType<typeof createInfraTextures>['concrete']): void => {
+  mat.map = set.map
+  mat.normalMap = set.normalMap
+  mat.roughnessMap = set.roughnessMap
+}
 
 export const MAT = {
   /** 橋のコンクリート（床版・箱桁・barrier・橋脚） */
@@ -37,3 +46,8 @@ export const MAT = {
   /** カーブパイプ */
   culvert: new THREE.MeshStandardMaterial({ color: '#8f8d86', roughness: 1, metalness: 0 }),
 }
+
+wire(MAT.concrete, TEX.concrete)
+wire(MAT.road, TEX.road)
+wire(MAT.stone, TEX.stone)
+wire(MAT.culvert, TEX.concrete)

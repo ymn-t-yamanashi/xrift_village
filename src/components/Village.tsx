@@ -9,14 +9,18 @@
  * - 汚し（苔・錆・脏・灰化）は weathering.ts が頂点色として焼き込み、
  *   solid material は vertexColors: true で乗算する。
  * - ガラス窓は MeshPhysicalMaterial の transmission + IOR による
- *   屈折（RTX 相当の画面空间屈折）。
+ *   屈折（RTX 相当の画面空间屈折）。伝送パスのコスト対策として、集落
+ *   中心から 130m 以内は transmission、140m 以遠は単純透明 + envMap
+ *   へ切り替える（130-140m は現状維持のヒステリシス）。さらに
+ *   transmission RT 解像度を 0.5 に半減する。
  * - collider: 家・祠・props のワールド box を固定 RigidBody に描画。
  */
 
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
+import { useFrame, useThree } from '@react-three/fiber'
 import { CuboidCollider, RigidBody } from '@react-three/rapier'
-import { PALETTE } from '../constants'
+import { PALETTE, SKY, VILLAGE } from '../constants'
 import { buildVillage } from './village/buildVillage'
 import { createVillageTextures } from './village/textures'
 import { MATERIAL_KEYS, type MatKey } from './village/types'
@@ -46,6 +50,26 @@ const MAT_ROUGHNESS: Record<SolidMatKey, number> = {
   straw: 1.0,
   bamboo: 0.8,
   concrete: 0.9,
+}
+
+/** 遠景の単純透明ガラス用 envMap（空→地平→地面の等座標グラデーション） */
+function makeGradientEnvMap(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = 64
+  canvas.height = 32
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('2d context unavailable')
+  const grad = ctx.createLinearGradient(0, 0, 0, 32)
+  grad.addColorStop(0, SKY.zenith)
+  grad.addColorStop(0.45, SKY.horizon)
+  grad.addColorStop(0.55, '#8a7a5c')
+  grad.addColorStop(1, '#6d6248')
+  ctx.fillStyle = grad
+  ctx.fillRect(0, 0, 64, 32)
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.mapping = THREE.EquirectangularReflectionMapping
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
 }
 
 export function Village() {
@@ -94,6 +118,56 @@ export function Village() {
     }
   }, [build, materials, textures])
 
+  // 屈折 RT の解像度を 0.5 に半減（パスコストは面積比例で約 -75%）
+  const gl = useThree((s) => s.gl)
+  useEffect(() => {
+    gl.transmissionResolutionScale = 0.5
+  }, [gl])
+
+  // 距離ゲーティング用: 集落から遠い間は屈折パスを走らせない
+  const glassFarTex = useMemo(() => makeGradientEnvMap(), [])
+  const glassFar = useMemo(
+    () =>
+      new THREE.MeshPhysicalMaterial({
+        color: '#dfeee9',
+        metalness: 0,
+        roughness: 0.08,
+        ior: 1.52,
+        transparent: true,
+        opacity: 0.28,
+        clearcoat: 1,
+        clearcoatRoughness: 0.05,
+        envMap: glassFarTex,
+        envMapIntensity: 1,
+        depthWrite: false,
+      }),
+    [glassFarTex],
+  )
+  useEffect(() => {
+    return () => {
+      glassFar.dispose()
+      glassFarTex.dispose()
+    }
+  }, [glassFar, glassFarTex])
+
+  const glassMeshRef = useRef<THREE.Mesh>(null)
+  const useTransmissionRef = useRef(true)
+  // ヒステリシス: 集落中心まで ≥140m で単純透明、≤130m で屈折へ戻す
+  useFrame((state) => {
+    const mesh = glassMeshRef.current
+    if (!mesh) return
+    const dx = state.camera.position.x - VILLAGE.cx
+    const dz = state.camera.position.z - VILLAGE.cz
+    const dist = Math.hypot(dx, dz)
+    if (useTransmissionRef.current && dist >= 140) {
+      useTransmissionRef.current = false
+      mesh.material = glassFar
+    } else if (!useTransmissionRef.current && dist <= 130) {
+      useTransmissionRef.current = true
+      mesh.material = materials.glass
+    }
+  })
+
   return (
     <group name="village">
       {MATERIAL_KEYS.map((key) => {
@@ -103,6 +177,7 @@ export function Village() {
         return (
           <mesh
             key={key}
+            ref={isGlass ? glassMeshRef : undefined}
             geometry={geo}
             material={materials[key]}
             castShadow={!isGlass}

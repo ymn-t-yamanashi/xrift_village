@@ -51,3 +51,11 @@ wire(MAT.concrete, TEX.concrete)
 wire(MAT.road, TEX.road)
 wire(MAT.stone, TEX.stone)
 wire(MAT.culvert, TEX.concrete)
+wire(MAT.pole, TEX.pole)
+wire(MAT.insulator, TEX.insulator)
+
+// 電柱・絶縁体は InstancedMesh のネイティブ UV（0..1）を使う。
+// 柱は背が高いので縦 4 反復でテクセル密度を上げる（腕金は tiny なので無視できる）。
+for (const tex of [TEX.pole.map, TEX.pole.normalMap, TEX.pole.roughnessMap]) {
+  tex.repeat.set(1, 4)
+}

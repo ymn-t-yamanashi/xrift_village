@@ -25,7 +25,7 @@ const sstep = (a: number, b: number, x: number): number => {
   return t * t * (3 - 2 * t)
 }
 
-export function createVillageTextures(): Record<MatKey, TextureSet> {
+export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, TextureSet> {
   // 漆喰壁:  broader mottle + fine grain + うっすら汚し
   const plaster = makeTextureSet({
     seed: S + 101,

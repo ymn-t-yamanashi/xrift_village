@@ -1,10 +1,10 @@
 /**
  * インフラ素材のプロシージャルテクスチャ（実写化）
  *
- * 橋・カーブパイプ・橋台stone・道路表面の albedo/normal/roughness セット。
+ * 橋・カーブパイプ・橋台stone・道路表面・電柱・絶縁体の albedo/normal/roughness セット。
  * albedo はほぼ白基調（material.color 乗算）。シードは WORLD.seed 由来、
- * Math.random・外部アセット不使用。モジュールレベルで 1 回だけ生成し、
- * MAT と同様に破棄しない（アプリ生存中共有）。
+ * Math.random・外部アセット不使用。錆・苔は控えめな汚し（古さの表現）。
+ * モジュールレベルで 1 回だけ生成し、MAT と同様に破棄しない（アプリ生存中共有）。
  */
 import { WORLD } from '../../constants'
 import { makeTextureSet, type TextureSet } from '../../utils/textures'
@@ -20,10 +20,12 @@ export interface InfraTextures {
   concrete: TextureSet
   road: TextureSet
   stone: TextureSet
+  pole: TextureSet
+  insulator: TextureSet
 }
 
 export function createInfraTextures(): InfraTextures {
-  // 橋コンクリート: 打継ぎの汚し + 細孔 + 大域的な stain
+  // 橋コンクリート: 打継ぎの汚し + 細孔 + 大域的な stain + 錆 streak + 苔斑
   const concrete = makeTextureSet({
     seed: S + 201,
     normalStrength: 1.0,
@@ -32,11 +34,26 @@ export function createInfraTextures(): InfraTextures {
       const pores = n.hash(u, v, 120)
       const drip = sstep(0.62, 0.75, n.fbm((u * 3) % 1, v, 24, 2))
       const dark = sstep(0.34, 0.28, stain)
-      const base = 214 * (0.9 + 0.12 * stain) * (0.96 + 0.04 * pores) * (1 - 0.08 * dark) * (1 - 0.05 * drip)
+      // 錆: 金物・打継ぎ由来の縦の筋（列ハッシュ + 縦方向の fbm で かすかに）
+      const rustStreak = sstep(0.8, 0.9, n.hash(u, 0.01, 36)) * sstep(0.35, 0.75, n.fbm(u, v, 5, 3))
+      // 苔: 水辺のコンクリートに付く緑斑（全体に薄く散らして近似）
+      const moss = sstep(0.6, 0.75, n.fbm((u + 0.7) % 1, (v + 0.2) % 1, 5, 3)) * sstep(0.45, 0.6, n.noise(u, v, 14))
+      const base =
+        214 *
+        (0.9 + 0.12 * stain) *
+        (0.96 + 0.04 * pores) *
+        (1 - 0.08 * dark) *
+        (1 - 0.05 * drip) *
+        (1 - 0.06 * rustStreak) *
+        (1 - 0.05 * moss)
       return {
-        color: [base, base * (1 - 0.01 * drip), base],
-        height: 0.3 + 0.3 * stain + 0.12 * pores,
-        rough: 0.88 + 0.1 * stain,
+        color: [
+          base * (1 + 0.1 * rustStreak - 0.02 * moss),
+          base * (1 - 0.03 * rustStreak + 0.02 * moss),
+          base * (1 - 0.16 * rustStreak - 0.08 * moss),
+        ],
+        height: 0.3 + 0.3 * stain + 0.12 * pores + 0.1 * rustStreak,
+        rough: 0.88 + 0.1 * stain + 0.02 * rustStreak + 0.02 * moss,
       }
     },
   })
@@ -59,7 +76,7 @@ export function createInfraTextures(): InfraTextures {
     },
   })
 
-  // 橋台・翼壁の石: ブロックトーン + 花崗岩 speckle + 水污渍
+  // 橋台・翼壁の石: ブロックトーン + 花崗岩 speckle + 水污渍 + 苔斑
   const stone = makeTextureSet({
     seed: S + 203,
     normalStrength: 1.8,
@@ -68,14 +85,64 @@ export function createInfraTextures(): InfraTextures {
       const fine = n.fbm(u, v, 8, 3)
       const speck = n.hash(u, v, 110)
       const wet = sstep(0.68, 0.8, n.fbm(u, (v + 0.4) % 1, 3, 3))
-      const base = 204 * (0.84 + 0.24 * cellR) * (0.9 + 0.1 * fine) * (0.96 + 0.04 * speck) * (1 - 0.1 * wet)
+      // 苔: 橋台まわり（水辺）の緑斑
+      const moss = sstep(0.58, 0.72, n.fbm((u + 0.3) % 1, (v + 0.6) % 1, 6, 3)) * sstep(0.4, 0.55, n.noise((u + 0.5) % 1, v, 16))
+      const base =
+        204 *
+        (0.84 + 0.24 * cellR) *
+        (0.9 + 0.1 * fine) *
+        (0.96 + 0.04 * speck) *
+        (1 - 0.1 * wet) *
+        (1 - 0.05 * moss)
       return {
-        color: [base * (1 - 0.03 * wet), base * (1 - 0.02 * wet), base * (1 - 0.06 * wet)],
-        height: 0.25 + 0.35 * fine + 0.3 * speck,
-        rough: 0.9 + 0.08 * fine - 0.15 * wet,
+        color: [
+          base * (1 - 0.03 * wet - 0.06 * moss),
+          base * (1 - 0.02 * wet + 0.03 * moss),
+          base * (1 - 0.06 * wet - 0.1 * moss),
+        ],
+        height: 0.25 + 0.35 * fine + 0.3 * speck + 0.12 * moss,
+        rough: 0.9 + 0.08 * fine - 0.15 * wet + 0.06 * moss,
       }
     },
   })
 
-  return { concrete, road, stone }
+  // 電柱・腕金: 縦の風化 streak + かすかな錆（instanceColor の混凝土/木 区別は維持、
+  // albedo はほぼ白基調なので乗算で色分けが壊れない）
+  const pole = makeTextureSet({
+    seed: S + 204,
+    normalStrength: 1.2,
+    shade: (u, v, n) => {
+      const grain = n.fbm(u, v, 6, 3)
+      const streak = sstep(0.55, 0.85, n.hash(u, 0.01, 20)) * sstep(0.3, 0.7, n.fbm((u + 0.2) % 1, v, 4, 3))
+      const speck = sstep(0.88, 0.97, n.hash(u, v, 80))
+      const base = 216 * (0.9 + 0.1 * grain) * (1 - 0.1 * streak) * (1 - 0.12 * speck)
+      return {
+        color: [
+          base * (1 + 0.06 * streak + 0.14 * speck),
+          base * (1 - 0.02 * streak),
+          base * (1 - 0.1 * streak - 0.2 * speck),
+        ],
+        height: 0.35 + 0.25 * grain + 0.15 * streak,
+        rough: 0.9 + 0.1 * grain,
+      }
+    },
+  })
+
+  // 絶縁体: 磁器表面の僅かな汚れと錆じみ（小さい部品なので極めて控えめ）
+  const insulator = makeTextureSet({
+    seed: S + 205,
+    normalStrength: 1.0,
+    shade: (u, v, n) => {
+      const grime = n.fbm(u, v, 5, 3)
+      const rust = sstep(0.82, 0.94, n.hash(u, v, 60)) * sstep(0.5, 0.8, grime)
+      const base = 218 * (0.93 + 0.07 * grime) * (1 - 0.1 * rust)
+      return {
+        color: [base * (1 + 0.12 * rust), base * (1 - 0.02 * rust), base * (1 - 0.18 * rust)],
+        height: 0.4 + 0.2 * grime + 0.2 * rust,
+        rough: 0.82 + 0.18 * rust,
+      }
+    },
+  })
+
+  return { concrete, road, stone, pole, insulator }
 }

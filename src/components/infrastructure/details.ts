@@ -8,7 +8,7 @@
 import * as THREE from 'three'
 import { PALETTE, ROAD } from '../../constants'
 import { getRoadSurfaceY } from '../../terrain/heightfield'
-import { boxPart, mergeParts, type GeoPart } from './geometry'
+import { boxPart, mergeParts, type FixedBoxColliderSpec, type GeoPart } from './geometry'
 import { BUS_STOP, CULVERT_XS } from './layout'
 import { MAT } from './materials'
 
@@ -49,4 +49,18 @@ export function createRoadDetails(): THREE.Group {
   group.add(culverts)
 
   return group
+}
+
+/**
+ * バス停の固定 collider 仕様（背板・屋根、ワールド座標）。
+ * 描画ジオメトリ（details 上部）と同一のハーフサイズで塞ぐ。
+ */
+export function createBusStopColliderSpecs(): FixedBoxColliderSpec[] {
+  const { x, z, baseY } = BUS_STOP
+  return [
+    // 背板
+    { halfExtents: [1.6, 0.45, 0.03], position: [x, baseY + 1.5, z + 0.82] },
+    // 片流れ屋根（描画と同じ -0.06rad の傾き）
+    { halfExtents: [2.0, 0.05, 1.2], position: [x, baseY + 2.5, z + 0.1], rotation: [-0.06, 0, 0] },
+  ]
 }

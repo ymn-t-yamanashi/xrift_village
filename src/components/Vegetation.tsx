@@ -18,6 +18,7 @@
  * - instanceMatrix は StaticDrawUsage（配置は読み込み時に一度だけ）。
  */
 import { useFrame } from '@react-three/fiber'
+import { CylinderCollider, RigidBody } from '@react-three/rapier'
 import { useEffect, useMemo } from 'react'
 import * as THREE from 'three'
 import { ROAD, SPAWN } from '../constants'
@@ -133,9 +134,23 @@ const SPECIES: readonly SpeciesSpec[] = [
         castShadow: true,
         texture: 'bark',
       },
-      {
-        name: 'broadleaf-crown',
-        buildGeometry: buildBroadleafCrownGeometry,
+    ],
+    // 樹冠 LOD: near=全枝先葉房＋葉カード（高精細）/ far=本枝先のみ
+    lod: {
+      nearDist: 42,
+      near: {
+        name: 'broadleaf-crown-near',
+        buildGeometry: () => buildBroadleafCrownGeometry('near'),
+        wind: BROADLEAF_WIND,
+        flutter: { amp: 0.03, speed: 2.6 },
+        flatShading: true,
+        doubleSided: true,
+        castShadow: true,
+        texture: 'foliage',
+      },
+      far: {
+        name: 'broadleaf-crown-far',
+        buildGeometry: () => buildBroadleafCrownGeometry('far'),
         wind: BROADLEAF_WIND,
         flutter: { amp: 0.03, speed: 2.6 },
         flatShading: true,
@@ -143,7 +158,7 @@ const SPECIES: readonly SpeciesSpec[] = [
         castShadow: true,
         texture: 'foliage',
       },
-    ],
+    },
   },
   {
     name: 'bamboo',
@@ -210,6 +225,56 @@ function spineDistance(x: number, z: number): number {
     villageEdgeDistance(x, z),
     Math.hypot(x - SPAWN.x, z - SPAWN.z),
   )
+}
+
+/** 幹 collider（すり抜け防止）spec */
+interface TreeCollider {
+  x: number
+  y: number
+  z: number
+  halfH: number
+  r: number
+}
+
+/**
+ * 幹 collider 一覧: 広葉樹は全本、スギは集落中心/spawn/道路回廊
+ * （〜130m/80m）内のみ。合計 ≤ 600（物理性能上限）。ground+2.2m まで。
+ */
+function buildTreeColliders(
+  broadleaf: readonly Placement[],
+  cedar: readonly Placement[],
+): TreeCollider[] {
+  const out: TreeCollider[] = []
+  for (const p of broadleaf) {
+    out.push({
+      x: p.x,
+      y: p.y + 1.1,
+      z: p.z,
+      halfH: 1.1,
+      r: Math.max(0.15, 0.05 * p.scaleXZ),
+    })
+  }
+  const near: Placement[] = []
+  for (const p of cedar) {
+    if (
+      villageEdgeDistance(p.x, p.z) <= 130 ||
+      Math.hypot(p.x - SPAWN.x, p.z - SPAWN.z) <= 130 ||
+      Math.abs(p.z - ROAD.z) <= 80
+    ) {
+      near.push(p)
+    }
+  }
+  near.sort((a, b) => spineDistance(a.x, a.z) - spineDistance(b.x, b.z))
+  for (const p of near.slice(0, Math.max(0, 600 - out.length))) {
+    out.push({
+      x: p.x,
+      y: p.y + 1.1,
+      z: p.z,
+      halfH: 1.1,
+      r: Math.max(0.13, 0.034 * p.scaleXZ),
+    })
+  }
+  return out
 }
 
 function buildPartMesh(
@@ -306,10 +371,14 @@ export function Vegetation() {
   const wind = useMemo(createWindUniforms, [])
   const textures = useMemo(createVegetationTextures, [])
 
-  const meshes = useMemo(() => {
+  const { meshes, colliders } = useMemo(() => {
     const built: THREE.InstancedMesh[] = []
+    let broadleafPlacements: Placement[] = []
+    let cedarPlacements: Placement[] = []
     for (const spec of SPECIES) {
       const placements = spec.build()
+      if (spec.name === 'broadleaf') broadleafPlacements = placements
+      if (spec.name === 'cedar') cedarPlacements = placements
       if (placements.length === 0) continue
       for (const part of spec.parts) {
         built.push(buildPartMesh(placements, part, wind, textures))
@@ -325,7 +394,10 @@ export function Vegetation() {
         if (far.length > 0) built.push(buildPartMesh(far, spec.lod.far, wind, textures))
       }
     }
-    return built
+    return {
+      meshes: built,
+      colliders: buildTreeColliders(broadleafPlacements, cedarPlacements),
+    }
   }, [wind, textures])
 
   // 毎フレームはユーフォーム更新のみ（CPU ループなし）
@@ -349,6 +421,12 @@ export function Vegetation() {
       {meshes.map((mesh) => (
         <primitive key={mesh.name} object={mesh} />
       ))}
+      {/* 幹 collider: 歩行時のすり抜け（木へのめり込み/通過）防止 */}
+      <RigidBody type="fixed" colliders={false}>
+        {colliders.map((c, i) => (
+          <CylinderCollider key={i} args={[c.halfH, c.r]} position={[c.x, c.y, c.z]} />
+        ))}
+      </RigidBody>
     </group>
   )
 }

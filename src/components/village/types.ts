@@ -17,6 +17,7 @@ export type MatKey =
   | 'straw'
   | 'bamboo'
   | 'concrete'
+  | 'glass'
 
 export const MATERIAL_KEYS: readonly MatKey[] = [
   'stone',
@@ -28,9 +29,17 @@ export const MATERIAL_KEYS: readonly MatKey[] = [
   'straw',
   'bamboo',
   'concrete',
+  'glass',
 ]
 
 export type Buckets = Record<MatKey, GeoBucket>
+
+/** ワールド空間のbox collider（CuboidCollider として描画） */
+export interface WorldBox {
+  position: readonly [number, number, number]
+  rotation: readonly [number, number, number]
+  halfExtents: readonly [number, number, number]
+}
 
 export function createBuckets(): Buckets {
   const out = {} as Buckets

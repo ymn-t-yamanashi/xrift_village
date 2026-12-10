@@ -11,7 +11,7 @@ import * as THREE from 'three'
 import { SHRINE, VILLAGE } from '../../constants'
 import { getTerrainGradient, getTerrainHeight } from '../../terrain/heightfield'
 import { PYRAMID, UNIT_BOX, UNIT_CYL8, worldBase, xform, type Xform } from './geo'
-import type { Buckets, MatKey } from './types'
+import type { Buckets, MatKey, WorldBox } from './types'
 
 const SCRATCH = new THREE.Matrix4()
 
@@ -127,4 +127,47 @@ export function buildShrine(buckets: Buckets): void {
     put('stone', PYRAMID, lx, 1.28, lz, { s: [0.66, 0.28, 0.66] })
     put('stone', UNIT_BOX, lx, 1.6, lz, { s: [0.1, 0.15, 0.1] })
   }
+}
+
+/**
+ * 祠の collider spec（ワールド box）
+ *
+ * buildShrine と同じ base（groundY + shrineFacing）でローカル box を
+ * ワールド化する。対象: 石基+社（まとめて 1 box）/ 鳥居柱×2 / 石灯籠×2 /
+ * 石段×4 / 飛石×2。屋根は到達不能な高さにあるため対象外。
+ */
+export function createShrineColliderSpecs(): WorldBox[] {
+  const cx = SHRINE.cx
+  const cz = SHRINE.cz
+  const groundY = getTerrainHeight(cx, cz)
+  const facing = shrineFacing()
+  const base = worldBase(cx, groundY, cz, facing)
+  const out: WorldBox[] = []
+  const push = (
+    lx: number, ly: number, lz: number,
+    hx: number, hy: number, hz: number,
+  ): void => {
+    const p = new THREE.Vector3(lx, ly, lz).applyMatrix4(base)
+    out.push({
+      position: [p.x, p.y, p.z],
+      rotation: [0, facing, 0],
+      halfExtents: [hx, hy, hz],
+    })
+  }
+  // 石基（2段）+ 床 + 社本体（local y −0.4..3.38 を一括カバー）
+  push(0, 1.49, 0, 2.5, 1.89, 2.5)
+  // 鳥居柱 ×2
+  push(0.9, 1.22, 6.4, 0.14, 1.3, 0.14)
+  push(-0.9, 1.22, 6.4, 0.14, 1.3, 0.14)
+  // 石灯籠 ×2
+  push(1.75, 0.8, 4.9, 0.34, 0.8, 0.34)
+  push(-1.75, 0.8, 4.9, 0.34, 0.8, 0.34)
+  // 石段 ×4 + 飛石 ×2
+  push(0, 0.62, 2.72, 1.0, 0.12, 0.28)
+  push(0, 0.38, 3.22, 1.0, 0.12, 0.28)
+  push(0, 0.14, 3.72, 1.0, 0.12, 0.28)
+  push(0, -0.1, 4.22, 1.0, 0.12, 0.28)
+  push(0.12, -0.02, 4.95, 0.4, 0.07, 0.28)
+  push(-0.18, -0.02, 5.6, 0.4, 0.07, 0.28)
+  return out
 }

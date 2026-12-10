@@ -432,24 +432,49 @@ export function buildCedarCrownGeometry(detail: 'near' | 'far'): THREE.BufferGeo
   return out
 }
 
+/** 広葉樹の细小枝（本枝上的 child。t は本枝上の取り付き位置 0〜1） */
+interface BroadleafTwig {
+  t: number
+  /** 本枝 yaw からの偏移（ラジアン） */
+  dYaw: number
+  /** 本枝仰角からの偏移（ラジアン） */
+  dEl: number
+  /** 本枝長に対する長さ比 */
+  lenF: number
+}
+
 /** 広葉樹の枝配置（幹と樹冠で共有: 樹冠の葉房を枝先に一致させるため） */
 interface BroadleafBranch {
   yaw: number
   yBase: number
   el: number
   len: number
+  twigs: BroadleafTwig[]
 }
 
 function broadleafBranchSpecs(): BroadleafBranch[] {
   const rand = mulberry32(WORLD.seed * 977 + 31)
   const out: BroadleafBranch[] = []
-  const branches = 9
+  const branches = 15
   for (let i = 0; i < branches; i++) {
+    const f = i / (branches - 1) // 下→上 0〜1
+    const twigs: BroadleafTwig[] = []
+    const twigCount = 3 + Math.floor(rand() * 2) // 3〜4
+    for (let t = 0; t < twigCount; t++) {
+      twigs.push({
+        t: 0.45 + (t / twigCount) * 0.5 + rand() * 0.06,
+        dYaw: (rand() - 0.5) * 1.5,
+        dEl: 0.18 + rand() * 0.3,
+        lenF: 0.42 + rand() * 0.22,
+      })
+    }
     out.push({
-      yaw: (i / branches) * Math.PI * 2 + (rand() - 0.5) * 0.9,
-      yBase: 0.34 + rand() * 0.2,
-      el: 0.55 + rand() * 0.6, // 仰角 32〜66°
-      len: 0.16 + rand() * 0.14,
+      yaw: (i / branches) * Math.PI * 2 + (rand() - 0.5) * 0.8,
+      yBase: 0.28 + f * 0.26 + (rand() - 0.5) * 0.04,
+      // 下枝ほど horizontal（垂れ気味）、上枝ほど直立
+      el: 0.5 + rand() * 0.42 + f * 0.28,
+      len: 0.15 + rand() * 0.13,
+      twigs,
     })
   }
   return out
@@ -463,53 +488,121 @@ function branchDirection(b: BroadleafBranch, out: THREE.Vector3): THREE.Vector3 
   )
 }
 
-/** 広葉樹の幹: taper 筒＋目視可能な枝 9 本＋枝先小枝 2 本ずつ（バークテクスチャ、UV マージ） */
+/** 细小枝の方向（本枝の yaw/el に偏移を足す。幹と樹冠で同一式） */
+function twigDirection(b: BroadleafBranch, tw: BroadleafTwig, out: THREE.Vector3): THREE.Vector3 {
+  const yaw = b.yaw + tw.dYaw
+  const el = Math.min(b.el + tw.dEl, 1.45)
+  return out.set(
+    Math.cos(yaw) * Math.cos(el),
+    Math.sin(el),
+    Math.sin(yaw) * Math.cos(el),
+  )
+}
+
+/** 本枝の先（樹冠の大葉房のアンカー。幹の枝先と一致） */
+function broadleafMainTips(): THREE.Vector3[] {
+  const dir = new THREE.Vector3()
+  return broadleafBranchSpecs().map((b) => {
+    branchDirection(b, dir)
+    const reach = b.len + 0.015
+    return new THREE.Vector3(dir.x * reach, b.yBase + dir.y * reach, dir.z * reach)
+  })
+}
+
+/** 细小枝の先（樹冠の小结晶葉房のアンカー。幹の枝先と一致） */
+function broadleafTwigTips(): THREE.Vector3[] {
+  const dir = new THREE.Vector3()
+  const tdir = new THREE.Vector3()
+  const out: THREE.Vector3[] = []
+  for (const b of broadleafBranchSpecs()) {
+    branchDirection(b, dir)
+    for (const tw of b.twigs) {
+      twigDirection(b, tw, tdir)
+      const attach = b.len * tw.t
+      const reach = b.len * tw.lenF * 0.9
+      out.push(
+        new THREE.Vector3(
+          dir.x * attach + tdir.x * reach,
+          b.yBase + dir.y * attach + tdir.y * reach,
+          dir.z * attach + tdir.z * reach,
+        ),
+      )
+    }
+  }
+  return out
+}
+
+/**
+ * 広葉樹の幹: taper 筒（根張り＋僅かな湾曲）＋本枝 15 本＋各本枝に
+ * 细小枝 3〜4 本（バークテクスチャ、UV マージ）。枝先は樹冠の葉房
+ * アンカー（broadleafMainTips/broadleafTwigTips）と一致する。
+ */
 export function buildBroadleafTrunkGeometry(): THREE.BufferGeometry {
-  const rand = mulberry32(WORLD.seed * 977 + 37)
   const parts: UVPartSpec[] = []
-  const trunk = new THREE.CylinderGeometry(0.016, 0.045, 0.58, 8, 3)
-  trunk.translate(0, 0.29, 0)
+  const trunk = new THREE.CylinderGeometry(0.014, 0.05, 0.6, 9, 4)
+  const pos = trunk.getAttribute('position') as THREE.BufferAttribute
+  // 僅かな湾曲（t 比例の sin 偏移）＋根張り（最下行のみ拡大）
+  const v = new THREE.Vector3()
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i)
+    const t = THREE.MathUtils.clamp(v.y / 0.6 + 0.5, 0, 1)
+    v.x += Math.sin(t * Math.PI * 0.9) * 0.016
+    v.z += Math.sin(t * Math.PI * 0.55) * 0.008
+    if (v.y < -0.28) {
+      v.x *= 1.5
+      v.z *= 1.5
+    }
+    pos.setXYZ(i, v.x, v.y, v.z)
+  }
+  pos.needsUpdate = true
+  trunk.translate(0, 0.3, 0)
+  trunk.computeVertexNormals()
   parts.push({ geometry: trunk })
+
   const up = new THREE.Vector3(0, 1, 0)
   const dir = new THREE.Vector3()
-  const twigDir = new THREE.Vector3()
+  const tdir = new THREE.Vector3()
   const q = new THREE.Quaternion()
+  const q2 = new THREE.Quaternion()
   const base = new THREE.Vector3()
-  const tip = new THREE.Vector3()
+  const attach = new THREE.Vector3()
   const one = new THREE.Vector3(1, 1, 1)
+  const m = new THREE.Matrix4()
+  const m2 = new THREE.Matrix4()
   for (const b of broadleafBranchSpecs()) {
     branchDirection(b, dir)
     q.setFromUnitVectors(up, dir)
-    base.set(0, b.yBase, 0)
-    const m = new THREE.Matrix4()
-    const branch = new THREE.CylinderGeometry(0.0035, 0.011, b.len, 5, 1, true)
+    // 幹の湾曲偏移（頂点置換と同一式）を枝の根取り点に反映
+    base.set(
+      0.016 * Math.sin((b.yBase / 0.6) * Math.PI * 0.9),
+      b.yBase,
+      0.008 * Math.sin((b.yBase / 0.6) * Math.PI * 0.55),
+    )
+    const branch = new THREE.CylinderGeometry(0.0035, 0.0105, b.len, 5, 1, true)
     branch.translate(0, b.len / 2, 0)
     m.compose(base, q, one)
     parts.push({ geometry: branch, matrix: m })
-    // 枝先の小枝 2 本（枝よりさらに上向きへ開く）
-    tip.copy(base).addScaledVector(dir, b.len)
-    for (let t = 0; t < 2; t++) {
-      const tYaw = b.yaw + (t === 0 ? 0.5 : -0.55) + (rand() - 0.5) * 0.5
-      const tEl = b.el + 0.3 + rand() * 0.35
-      const tLen = 0.06 + rand() * 0.05
-      twigDir.set(
-        Math.cos(tYaw) * Math.cos(tEl),
-        Math.sin(tEl),
-        Math.sin(tYaw) * Math.cos(tEl),
-      )
-      const q2 = new THREE.Quaternion().setFromUnitVectors(up, twigDir)
-      const m2 = new THREE.Matrix4()
-      const twig = new THREE.CylinderGeometry(0.0018, 0.004, tLen, 4, 1, true)
+    for (const tw of b.twigs) {
+      twigDirection(b, tw, tdir)
+      q2.setFromUnitVectors(up, tdir)
+      attach.copy(base).addScaledVector(dir, b.len * tw.t)
+      const tLen = b.len * tw.lenF
+      const twig = new THREE.CylinderGeometry(0.0016, 0.0042, tLen, 4, 1, true)
       twig.translate(0, tLen / 2, 0)
-      m2.compose(tip, q2, one)
+      m2.compose(attach, q2, one)
       parts.push({ geometry: twig, matrix: m2 })
     }
   }
   return mergeUVParts(parts)
 }
 
-/** 広葉樹の樹冠: 枝先・頂・中间のノイズ変位イコサヘドロン葉房（foliage＋頂点カラー、UV 付き） */
-export function buildBroadleafCrownGeometry(): THREE.BufferGeometry {
+/**
+ * 広葉樹の樹冠: ノイズ変位イコサヘドロン葉房＋葉リボンカード
+ * （foliage＋頂点カラー、UV 付き）。'near' は本枝先・细小枝先の
+ * 全アンカーに葉房＋縁の葉カード、'far' は本枝先＋頂のみの低詳細。
+ * 葉房アンカーは幹の枝先（broadleafMainTips/broadleafTwigTips）と一致。
+ */
+export function buildBroadleafCrownGeometry(detail: 'near' | 'far'): THREE.BufferGeometry {
   const rand = mulberry32(WORLD.seed * 977 + 29)
   const parts: PartSpec[] = []
   const fieldCrop = new THREE.Color(PALETTE.fieldCrop)
@@ -517,8 +610,8 @@ export function buildBroadleafCrownGeometry(): THREE.BufferGeometry {
   const broad = new THREE.Color(PALETTE.broadleaf)
   const tmp = new THREE.Color()
   /** ノイズ変位イコサヘドロン葉房（斑紋 + 上明・下暗） */
-  const cluster = (x: number, y: number, z: number, r: number, seed2: number, detail = 1) => {
-    const g = new THREE.IcosahedronGeometry(r, detail)
+  const cluster = (x: number, y: number, z: number, r: number, seed2: number, lv = 1) => {
+    const g = new THREE.IcosahedronGeometry(r, lv)
     // 方向ベースのノイズ変位（重複頂点でも同じ値 → 割れなし）
     const pos = g.getAttribute('position') as THREE.BufferAttribute
     const v = new THREE.Vector3()
@@ -527,7 +620,7 @@ export function buildBroadleafCrownGeometry(): THREE.BufferGeometry {
       const n = v.clone().normalize()
       const d =
         1 +
-        0.46 *
+        0.5 *
           (valueNoise2D(
             n.x * 3.1 + x * 7.3 + seed2 * 0.01,
             n.z * 3.1 + n.y * 2.3 + y * 5.1,
@@ -542,7 +635,7 @@ export function buildBroadleafCrownGeometry(): THREE.BufferGeometry {
     parts.push({
       geometry: g,
       color: PALETTE.broadleaf,
-      faceJitter: 0.12,
+      faceJitter: 0.14,
       colorFn: (px, py, pz) => {
         // 斑紋ノイズ + 上明・下暗（影側）
         const n = valueNoise2D(px * 9.3 + pz * 4.1, py * 8.7 - pz * 5.3, seed2)
@@ -550,30 +643,51 @@ export function buildBroadleafCrownGeometry(): THREE.BufferGeometry {
         tmp
           .copy(broad)
           .lerp(fieldCrop, 0.12 + 0.5 * h * (0.45 + n))
-          .lerp(forestFloor, 0.32 * (1 - h) * (0.4 + n))
-        return tmp.multiplyScalar(0.8 + 0.4 * n)
+          .lerp(forestFloor, 0.34 * (1 - h) * (0.4 + n))
+        return tmp.multiplyScalar(0.78 + 0.44 * n)
       },
     })
   }
-  // 枝先の葉房（幹の枝と同一配置）
-  const dir = new THREE.Vector3()
-  let i = 0
-  for (const b of broadleafBranchSpecs()) {
-    branchDirection(b, dir)
-    const reach = b.len + 0.02
-    cluster(
-      dir.x * reach,
-      b.yBase + dir.y * reach,
-      dir.z * reach,
-      0.1 + rand() * 0.06,
-      WORLD.seed + 77 + i * 13,
-    )
-    i++
+
+  // 本枝先の葉房（大房）
+  const mains = broadleafMainTips()
+  for (let i = 0; i < mains.length; i++) {
+    const p = mains[i]
+    cluster(p.x, p.y, p.z, 0.085 + rand() * 0.05, WORLD.seed + 77 + i * 13, 1)
   }
   // 樹冠のてっぺん
-  cluster(0.01, 0.74, -0.01, 0.17, WORLD.seed + 77 + 91)
-  // 中间のフィラー（輪郭を破綻させる小房）
-  for (let f = 0; f < 5; f++) {
+  cluster(0.01, 0.76, -0.01, 0.16, WORLD.seed + 77 + 91, 1)
+
+  if (detail === 'near') {
+    // 细小枝先の葉房（小结晶）— 葉の密度を上げる主役
+    const twigs = broadleafTwigTips()
+    for (let i = 0; i < twigs.length; i++) {
+      const p = twigs[i]
+      cluster(p.x, p.y, p.z, 0.045 + rand() * 0.03, WORLD.seed + 191 + i * 7, 0)
+    }
+    // 縁の葉リボンカード（輪郭を破綻させない微小な羽）
+    const cardBase = new THREE.Color(PALETTE.broadleaf).lerp(fieldCrop, 0.3)
+    const cardTip = new THREE.Color(PALETTE.broadleaf).lerp(fieldCrop, 0.72)
+    for (let c = 0; c < 16; c++) {
+      const src = twigs[c % twigs.length]
+      const yaw = rand() * Math.PI * 2
+      const card = bladeGeometry(0.05 + rand() * 0.02, 0.07 + rand() * 0.03, 0.35, {
+        segments: 2,
+        curve: 0.3,
+      })
+      parts.push({
+        geometry: card,
+        matrix: bladeMatrix(yaw, -0.9 - rand() * 0.5, src.x, src.y, src.z),
+        faceJitter: 0.1,
+        color: PALETTE.broadleaf,
+        gradient: { base: cardBase, tip: cardTip, exponent: 1.1 },
+      })
+    }
+  }
+
+  // 中間フィラー（輪郭を破綻させる小房）
+  const fillers = detail === 'near' ? 7 : 5
+  for (let f = 0; f < fillers; f++) {
     const yaw = rand() * Math.PI * 2
     const rr = 0.05 + rand() * 0.1
     cluster(

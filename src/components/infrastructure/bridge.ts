@@ -9,7 +9,14 @@
 import * as THREE from 'three'
 import { ROAD } from '../../constants'
 import { getTerrainHeight } from '../../terrain/heightfield'
-import { boxPart, buildProfileStrip, mergeParts, type GeoPart, type ProfileStation } from './geometry'
+import {
+  boxPart,
+  buildProfileStrip,
+  mergeParts,
+  type FixedBoxColliderSpec,
+  type GeoPart,
+  type ProfileStation,
+} from './geometry'
 import { BRIDGE_LAYOUT, deckSurfaceY } from './layout'
 import { MAT } from './materials'
 
@@ -174,4 +181,57 @@ export function createBridge(): THREE.Group {
   group.add(stone)
 
   return group
+}
+
+// --- collider（すり抜け防止） ---
+/** deck を分割するセグメント数（曲線への弦近似。継ぎ目に段差が出ないよう rotating box） */
+const DECK_COLLIDER_SEGMENTS = 12
+/** 歩行面は道路表面メッシュ上面（deck + 0.03）に一致させる */
+const DECK_LIFT = 0.03
+/** deck collider の厚み半分（床版+箱桁+Safety margin） */
+const DECK_HALF_Y = 0.65
+/** パラペット上面（冠込み）は deck + BARRIER_HEIGHT + 0.08 */
+const BARRIER_TOP = BARRIER_HEIGHT + 0.08
+
+/**
+ * 橋の固定 collider 仕様（ワールド座標）。
+ * - deck: deckSurfaceY の曲線に沿う弦近似 rotating box × DECK_COLLIDER_SEGMENTS
+ *   上面 = 歩行面（deckSurfaceY + 0.03）
+ * - パラペット: deck と同じ分割で両側 × DECK_COLLIDER_SEGMENTS
+ * 隣接セグメントは半長手 +0.05m 重ねて継ぎ目の隙間を塞ぐ。
+ */
+export function createBridgeColliderSpecs(): FixedBoxColliderSpec[] {
+  const specs: FixedBoxColliderSpec[] = []
+  const { deckX0, length } = BRIDGE_LAYOUT
+  const segDx = length / DECK_COLLIDER_SEGMENTS
+  const barrierHalfY = (BARRIER_TOP + 0.05) / 2
+  for (let i = 0; i < DECK_COLLIDER_SEGMENTS; i += 1) {
+    const x0 = deckX0 + segDx * i
+    const x1 = x0 + segDx
+    const y0 = deckSurfaceY(x0)
+    const y1 = deckSurfaceY(x1)
+    const theta = Math.atan2(y1 - y0, x1 - x0)
+    const halfX = Math.hypot(x1 - x0, y1 - y0) / 2 + 0.05
+    const midX = (x0 + x1) / 2
+    const midY = (y0 + y1) / 2
+    // deck（上面が歩行面になるよう中心を半厚ぶん下げる）
+    specs.push({
+      halfExtents: [halfX, DECK_HALF_Y, DECK_HALF],
+      position: [midX + DECK_HALF_Y * Math.sin(theta), midY + DECK_LIFT - DECK_HALF_Y * Math.cos(theta), ROAD.z],
+      rotation: [0, 0, theta],
+    })
+    // パラペット（上面が冠の上面、下面は床版内にめり込ませて継ぎ目を塞ぐ）
+    for (const side of [-1, 1]) {
+      specs.push({
+        halfExtents: [halfX, barrierHalfY, BARRIER_THICKNESS / 2 + 0.04],
+        position: [
+          midX + barrierHalfY * Math.sin(theta),
+          midY + DECK_LIFT + BARRIER_TOP - barrierHalfY * Math.cos(theta),
+          ROAD.z + side * (DECK_HALF - BARRIER_THICKNESS / 2),
+        ],
+        rotation: [0, 0, theta],
+      })
+    }
+  }
+  return specs
 }

@@ -138,3 +138,14 @@ export function boxPart(
   geo.translate(position[0], position[1], position[2])
   return geo
 }
+
+/**
+ * 固定 collider 仕様（ワールド座標）。
+ * halfExtents は半サイズ、rotation はオイラー角 [x, y, z]（ラジアン）。
+ * Infrastructure.tsx が <CuboidCollider> として描画する。
+ */
+export interface FixedBoxColliderSpec {
+  halfExtents: readonly [number, number, number]
+  position: readonly [number, number, number]
+  rotation?: readonly [number, number, number]
+}

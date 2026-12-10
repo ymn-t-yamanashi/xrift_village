@@ -13,7 +13,7 @@
  *   の距離可視更新で描画。
  * - 芝生 約92万房（15倍）: tier0=歩行スライン 0.48m 密カーペット
  *   （可視 ≤150m、100m チャンク）、tier1=全面 1.15m アンダーレイ
- *   （常時可視、200m チャンク、frustum culling）。4枚ブレード8三角形。
+ *   （可視 ≤400m、200m チャンク、frustum culling）。4枚ブレード8三角形。
  * - Shared の geometry/material は part ごとに 1 セット（チャンク mesh
  *   で共有）、アンマウント時 1 回だけ dispose。チャンク mesh は
  *   instanceMatrix/instanceColor を所有。
@@ -741,7 +741,7 @@ export function Vegetation() {
           res: grassRes,
           castShadow: false,
           receiveShadow: true,
-          range: [0, Infinity],
+          range: [0, 400],
           filter: (p) => p.tier === 1,
         },
       ],

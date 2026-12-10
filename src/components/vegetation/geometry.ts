@@ -662,7 +662,7 @@ export function buildCedarNeedleCardsGeometry(): THREE.BufferGeometry {
 /**
  * 森スギの針葉カード（軽量 LOD）: ヒーロー スギと同一の樹冠プロファイル・
  * 輝度補正で、カード数は約 1/14（約640枚 ≈ 2,560三角形）。森の近帯
- * （チャンク中心 ≤140m）で本＋バーク幹として描画し、140〜240m は簡易
+ * （チャンク中心 ≤80m）で本＋バーク幹として描画し、80〜240m は簡易
  * スギ、>240m はコーンに切り替わる。
  */
 export function buildForestCedarCardsGeometry(): THREE.BufferGeometry {

@@ -7,8 +7,8 @@
  *   歩行スライン距離で LOD 分割（near/far）＋ 100m 空間チャンク分割で
  *   frustum culling を有効化（チャンク外は描画スキップ）。
  * - 高密度の森（縁の山塊＋hill、約6.4万本 ≈ スギ100倍）は 50m チャンク
- *   ＋チャンク中心距離で 3 段 LOD: ≤140m=針葉カード約640枚＋バーク幹、
- *   140〜240m=簡易スギ(36三角形)、>240m=コーン(7三角形)。チャンクご
+ *   ＋チャンク中心距離で 3 段 LOD: ≤80m=針葉カード約640枚＋バーク幹、
+ *   80〜240m=簡易スギ(36三角形)、>240m=コーン(7三角形)。チャンクご
  *   に 4 mesh を持ち（時間的に排他）、frustum culling＋0.2s スロットル
  *   の距離可視更新で描画。
  * - 芝生 約92万房（15倍）: tier0=歩行スライン 0.48m 密カーペット
@@ -288,7 +288,7 @@ const GRASS_PART: MeshPartSpec = {
   castShadow: false,
 }
 
-/** 森スギ 近帯（チャンク中心 ≤140m）: 針葉カード約640枚（ヒーローと同一
+/** 森スギ 近帯（チャンク中心 ≤80m）: 針葉カード約640枚（ヒーローと同一
  *  テクスチャ・輝度補正）。flutter もヒーロー針葉と同一パラメタ。 */
 const FOREST_CARD_PART: MeshPartSpec = {
   name: 'forest-card',
@@ -312,7 +312,7 @@ const FOREST_CARD_TRUNK_PART: MeshPartSpec = {
   texture: 'bark',
 }
 
-/** 森スギ 中帯（140〜240m）: 簡易木 36 三角形 */
+/** 森スギ 中帯（80〜240m）: 簡易木 36 三角形 */
 const FOREST_SIMPLE_PART: MeshPartSpec = {
   name: 'forest-simple',
   buildGeometry: buildCedarSimpleGeometry,
@@ -756,21 +756,21 @@ export function Vegetation() {
           res: forestCardRes,
           castShadow: false,
           receiveShadow: true,
-          range: [0, 140],
+          range: [0, 80],
         },
         {
           name: 'forest-card-trunk',
           res: forestCardTrunkRes,
           castShadow: false,
           receiveShadow: true,
-          range: [0, 140],
+          range: [0, 80],
         },
         {
           name: 'forest-simple',
           res: forestSimpleRes,
           castShadow: false,
           receiveShadow: true,
-          range: [140, 240],
+          range: [80, 240],
         },
         {
           name: 'forest-cone',

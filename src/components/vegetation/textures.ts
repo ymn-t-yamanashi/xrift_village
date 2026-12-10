@@ -72,6 +72,10 @@ export function createVegetationTextures(): VegetationTextures {
   // --- bark: 赤茶系の縦繊維 ---
   const barkDark = new THREE.Color(PALETTE.houseWoodDark)
   const barkLight = new THREE.Color(PALETTE.houseWood)
+  /** 古さ: 樹皮の銀白色风化（weathered silvering） */
+  const barkSilver = new THREE.Color('#8a8578')
+  /** 古さ: 枯れ葉（straw drying） */
+  const strawDry = { r: 172, g: 156, b: 104 }
   const barkC = new THREE.Color()
   const barkSet = makeTextureSet({
     size: 256,
@@ -88,6 +92,9 @@ export function createVegetationTextures(): VegetationTextures {
         .copy(barkDark)
         .lerp(barkLight, THREE.MathUtils.clamp(t * 1.3, 0, 1))
         .multiplyScalar(crack * (0.88 + 0.24 * plate))
+      // 古さ: 縦ストライクに従って銀白色に风化（古い樹皮）
+      const silver = 0.1 + 0.18 * streakFbm(u + 0.53, v + 0.29, 8, 2, seed + 74)
+      barkC.lerp(barkSilver, silver)
       // 赤み寄せる（スギの赤茶樹皮）
       barkC.r = Math.min(1, barkC.r * 1.14)
       barkC.g *= 0.96
@@ -112,8 +119,16 @@ export function createVegetationTextures(): VegetationTextures {
       const m = n.fbm(u, v, 20, 3) // 葉房の斑紋
       const sp = n.hash(u, v, 64) // 針先の微細 speckle
       const lum = 0.8 + 0.28 * m + 0.1 * (sp - 0.5)
+      // 古さ: 枯れ色（straw）の混ざり＋全体的に少し暗く
+      const dry = 0.1 + 0.16 * n.fbm(u + 0.41, v + 0.13, 7, 3)
+      let r = lum * 228
+      let g = lum * 242
+      let b = lum * 216
+      r += (strawDry.r - r) * dry
+      g += (strawDry.g - g) * dry
+      b += (strawDry.b - b) * dry
       return {
-        color: [lum * 228, lum * 242, lum * 216],
+        color: [r * 0.97, g * 0.97, b * 0.97],
         rough: 0.92 + 0.06 * sp,
       }
     },

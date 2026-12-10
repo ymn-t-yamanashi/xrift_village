@@ -14,6 +14,7 @@
 import { SpawnPoint } from '@xrift/world-components'
 import { Atmosphere } from './components/Atmosphere'
 import { DaySkyDome } from './components/DaySkyDome'
+import { GroundTraces } from './components/GroundTraces'
 import { Infrastructure } from './components/Infrastructure'
 import { Terrain } from './components/Terrain'
 import { Vegetation } from './components/Vegetation'
@@ -33,6 +34,7 @@ export const World: React.FC<WorldProps> = ({ position = [0, 0, 0], scale = 1 })
       <Atmosphere />
       <DaySkyDome />
       <Terrain />
+      <GroundTraces />
       <Water />
       <Vegetation />
       <Village />

@@ -141,8 +141,9 @@ function FogLayer() {
   const scene = useThree((s) => s.scene)
   useEffect(() => {
     const prevFog = scene.fog
-    // 遠景の山が slightly 霞む程度（density は SKY フォロー）。集落近景はくっきり残る
-    scene.fog = new THREE.FogExp2(SKY.horizon, SKY.fogDensity)
+    // 古さの霞: density を上げ暖灰へ mix（遠景が溶け、経年感が出る）
+    const fogColor = new THREE.Color(SKY.horizon).lerp(new THREE.Color('#e8dfc8'), 0.3)
+    scene.fog = new THREE.FogExp2(fogColor, SKY.fogDensity * 1.625)
     return () => {
       scene.fog = prevFog
     }

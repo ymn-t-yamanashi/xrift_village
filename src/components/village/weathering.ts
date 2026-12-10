@@ -169,6 +169,25 @@ export function applyWeathering(geo: THREE.BufferGeometry, key: MatKey): void {
         break
     }
 
+    // 接地面汚し（全材质共通）: 基部へ跳ね上がる脏 + 湿った苔
+    const splash =
+      smoothstep(0.55, 0.02, h) *
+      (0.4 + 0.6 * valueNoise2D(x * 1.7 + z * 0.9, y * 2.1, seed ^ 0x5a17))
+    if (splash > 0.001) {
+      grime = clamp(grime + splash * 0.3, 0, 0.42)
+      mult *= 1 - splash * 0.1
+      if (key === 'stone' || key === 'concrete' || key === 'wood' || key === 'woodDark') {
+        moss = clamp(
+          moss +
+            smoothstep(0.35, 0.0, h) *
+              valueNoise2D(x * 0.9, z * 0.9, seed ^ 0x77aa) *
+              0.14,
+          0,
+          0.25,
+        )
+      }
+    }
+
     // 白基質 × mult から出発し、脏 → 灰化 → 苔 → 錆 の順で mix する
     let r = mult
     let g = mult
@@ -193,6 +212,11 @@ export function applyWeathering(geo: THREE.BufferGeometry, key: MatKey): void {
       g = mix(g, RUST_G, rust)
       b = mix(b, RUST_B, rust)
     }
+    // 全体的な古さ: 僅かに灰化（全材质の彩度を落とし経年感）
+    r = mix(r, ASH_R, 0.05)
+    g = mix(g, ASH_G, 0.05)
+    b = mix(b, ASH_B, 0.05)
+
     color[i3] = clamp(r, 0, 1)
     color[i3 + 1] = clamp(g, 0, 1)
     color[i3 + 2] = clamp(b, 0, 1)

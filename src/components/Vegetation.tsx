@@ -1,51 +1,55 @@
 /**
- * 植生: スギ・広葉樹・竹林・芦/葦・芝生・イネ
+ * 植生: スギヒーロー＋高密度の森＋広葉樹＋竹林＋芦/葦＋芝生(2テンダ)＋イネ
  *
  * - 木はすべてプロシージャルテクスチャを当てる（幹=バーク、樹冠=斑紋）。
- *   スギの樹冠は歩行スライン距離で LOD 分割（near=高詳細 / far=低詳細）
- *   し、幹＋樹冠near＋樹冠far で draw call 3。広葉樹は幹・樹冠で 2。
- *   竹/芦/草/イネは種ごとに 1つ。合計 9 ドローコール ≤ 10 予算。
- * - テクスチャは makeTextureSet でプロシージャル生成を 1 回だけ
- *   （./vegetation/textures、useMemo）、アンマウント時 dispose。
- * - 配置は決定論的（seeded rejection sampling + jittered grid、
- *   ./vegetation/layout 参照）。毎フレームの CPU 処理は uTime の
- *   ユニフォーム更新のみ。
- * - 風は共有 wind ユニフォーム（../shaders/wind）+ インスタンスごとの
- *   aPhase 属性で頂点シェーダたわみ。幹・樹冠は同じ WindShape を
- *   使うため同一の変位場となり離れない。木は castShadow、草・芦は影なし。
- *   樹冠・広葉樹は加えて高周数の葉房 flutter（part.flutter）で葉の
- *   ざわめきを再現する。
- * - instanceMatrix は StaticDrawUsage（配置は読み込み時に一度だけ）。
+ *   ヒーロー スギの樹冠は歩行スライン距離で LOD 分割（near/far）。
+ * - 高密度の森（縁の山塊＋hill、約6.4万本 ≈ スギ100倍）は 100m チャンク
+ *   ＋チャンク中心距離で 2 段 LOD: ≤240m=簡易スギ(36三角形)、
+ *   >240m=コーン(7三角形)。チャンクごとに 2 mesh を持ち（時間的に
+ *   排他）、frustum culling＋0.2s スロットルの距離可視更新で描画。
+ * - 芝生 約92万房（15倍）: tier0=歩行スライン 0.48m 密カーペット
+ *   （可視 ≤150m、100m チャンク）、tier1=全面 1.15m アンダーレイ
+ *   （常時可視、200m チャンク、frustum culling）。4枚ブレード8三角形。
+ * - Shared の geometry/material は part ごとに 1 セット（チャンク mesh
+ *   で共有）、アンマウント時 1 回だけ dispose。チャンク mesh は
+ *   instanceMatrix/instanceColor を所有。
+ * - 木 collider: 広葉樹・ヒーロー スギは CylinderCollider、森は歩行
+ *   スライン ≤160m の六角柱を 1 つの trimesh にマージ（≤1.5万本）。
+ * - 風: 共有 wind ユニフォーム。ヒーローは aPhase 属性、チャンク
+ *   mesh は空間位相（mvPosition 由来）でばらつかせる。
  */
 import { useFrame } from '@react-three/fiber'
-import { CylinderCollider, RigidBody } from '@react-three/rapier'
-import { useEffect, useMemo } from 'react'
+import { CylinderCollider, RigidBody, TrimeshCollider } from '@react-three/rapier'
+import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
-import { ROAD, SPAWN } from '../constants'
+import { ROAD, SPAWN, WORLD } from '../constants'
 import { applyWind, createWindUniforms, type WindShape, type WindUniforms } from '../shaders/wind'
 import {
   buildBambooGeometry,
   buildBroadleafCrownGeometry,
   buildBroadleafTrunkGeometry,
+  buildCedarConeGeometry,
   buildCedarCrownGeometry,
+  buildCedarSimpleGeometry,
   buildCedarTrunkGeometry,
-  buildGrassTuftGeometry,
+  buildGrassTuftQuadGeometry,
   buildRiceTuftGeometry,
   buildReedGeometry,
 } from './vegetation/geometry'
 import {
   buildBambooLayout,
   buildBroadleafLayout,
-  buildCedarLayout,
+  buildForestLayout,
   buildGrassLayout,
   buildRiceLayout,
   buildReedLayout,
+  cedarHeroes,
   villageEdgeDistance,
   type Placement,
 } from './vegetation/layout'
 import { createVegetationTextures, type VegetationTextures } from './vegetation/textures'
 
-/** 種の 1 パーティ = InstancedMesh 1つ */
+/** 種の 1 パーティ = InstancedMesh 1つ（または共有リソース 1 セット） */
 interface MeshPartSpec {
   /** mesh 名（species 内で一意） */
   name: string
@@ -85,7 +89,7 @@ const BROADLEAF_WIND: WindShape = { amp: 0.24, speed: 1.25, bendExp: 2.2, dir: W
 const SPECIES: readonly SpeciesSpec[] = [
   {
     name: 'cedar',
-    build: buildCedarLayout,
+    build: cedarHeroes,
     parts: [
       {
         name: 'cedar-trunk',
@@ -189,20 +193,6 @@ const SPECIES: readonly SpeciesSpec[] = [
     ],
   },
   {
-    name: 'grass',
-    build: buildGrassLayout,
-    parts: [
-      {
-        name: 'grass',
-        buildGeometry: buildGrassTuftGeometry,
-        wind: { amp: 0.075, speed: 2.9, bendExp: 1.25, dir: WIND_DIR },
-        flatShading: false,
-        doubleSided: true,
-        castShadow: false,
-      },
-    ],
-  },
-  {
     name: 'rice',
     build: buildRiceLayout,
     parts: [
@@ -217,6 +207,36 @@ const SPECIES: readonly SpeciesSpec[] = [
     ],
   },
 ]
+
+/** 芝生（高密度チャンクフィールド用、4枚ブレード） */
+const GRASS_PART: MeshPartSpec = {
+  name: 'grass-quad',
+  buildGeometry: buildGrassTuftQuadGeometry,
+  wind: { amp: 0.075, speed: 2.9, bendExp: 1.25, dir: WIND_DIR },
+  flatShading: false,
+  doubleSided: true,
+  castShadow: false,
+}
+
+/** 森スギ 近帯（≤240m）: 簡易木 36 三角形 */
+const FOREST_SIMPLE_PART: MeshPartSpec = {
+  name: 'forest-simple',
+  buildGeometry: buildCedarSimpleGeometry,
+  wind: CEDAR_WIND,
+  flatShading: true,
+  doubleSided: true,
+  castShadow: false,
+}
+
+/** 森スギ 遠景（>240m）: コーン 7 三角形 */
+const FOREST_CONE_PART: MeshPartSpec = {
+  name: 'forest-cone',
+  buildGeometry: buildCedarConeGeometry,
+  wind: CEDAR_WIND,
+  flatShading: true,
+  doubleSided: true,
+  castShadow: false,
+}
 
 /** 歩行スライン（道路中心線/集落縁/spawn）からの距離 — LOD の距離指標 */
 function spineDistance(x: number, z: number): number {
@@ -237,7 +257,7 @@ interface TreeCollider {
 }
 
 /**
- * 幹 collider 一覧: 広葉樹は全本、スギは集落中心/spawn/道路回廊
+ * 幹 collider 一覧: 広葉樹は全本、ヒーロー スギは集落中心/spawn/道路回廊
  * （〜130m/80m）内のみ。合計 ≤ 600（物理性能上限）。ground+2.2m まで。
  */
 function buildTreeColliders(
@@ -277,13 +297,81 @@ function buildTreeColliders(
   return out
 }
 
-function buildPartMesh(
-  placements: readonly Placement[],
+/**
+ * 森の幹 collider: 歩行スライン ≤160m の森スギを六角柱プリズム
+ * （側面12＋上面ファン6＝18三角形/本、13頂点）として 1 つの
+ * trimesh にマージ。上限 1.5 万本（距離が近い順）。
+ */
+function buildForestTrimesh(
+  forest: readonly Placement[],
+): { vertices: Float32Array; indices: Uint32Array } | null {
+  const near: Placement[] = []
+  for (const p of forest) {
+    if (spineDistance(p.x, p.z) <= 160) near.push(p)
+  }
+  if (near.length === 0) return null
+  if (near.length > 15000) {
+    near.sort((a, b) => spineDistance(a.x, a.z) - spineDistance(b.x, b.z))
+    near.length = 15000
+  }
+  const vertices = new Float32Array(near.length * 13 * 3)
+  const indices = new Uint32Array(near.length * 18 * 3)
+  let vo = 0
+  let io = 0
+  for (let i = 0; i < near.length; i++) {
+    const p = near[i]
+    const r = Math.max(0.12, 0.03 * p.scaleXZ)
+    const h = Math.min(2.4, Math.max(1.2, 0.35 * p.scaleY))
+    const yBase = p.y - 0.05
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2
+      const cx = Math.cos(a) * r
+      const cz = Math.sin(a) * r
+      // 底辺 k / 上辺 6+k / 上面中央 12（底は開いて地形に沈める）
+      vertices[vo++] = p.x + cx
+      vertices[vo++] = yBase
+      vertices[vo++] = p.z + cz
+      vertices[vo++] = p.x + cx
+      vertices[vo++] = yBase + h
+      vertices[vo++] = p.z + cz
+    }
+    vertices[vo++] = p.x
+    vertices[vo++] = yBase + h
+    vertices[vo++] = p.z
+    const b = i * 13
+    for (let k = 0; k < 6; k++) {
+      const k2 = (k + 1) % 6
+      // 側面（法線外向き）
+      indices[io++] = b + k
+      indices[io++] = b + 6 + k2
+      indices[io++] = b + k2
+      indices[io++] = b + k
+      indices[io++] = b + 6 + k
+      indices[io++] = b + 6 + k2
+    }
+    for (let k = 0; k < 6; k++) {
+      const k2 = (k + 1) % 6
+      // 上面ファン（+y 向き）
+      indices[io++] = b + 12
+      indices[io++] = b + 6 + k2
+      indices[io++] = b + 6 + k
+    }
+  }
+  return { vertices, indices }
+}
+
+/** チャンクフィールドで共有する geometry＋material（part ごとに 1 セット） */
+interface PartResources {
+  geo: THREE.BufferGeometry
+  mat: THREE.Material
+}
+
+function createPartResources(
   part: MeshPartSpec,
   wind: WindUniforms,
   textures: VegetationTextures,
-): THREE.InstancedMesh {
-  const geometry = part.buildGeometry()
+): PartResources {
+  const geo = part.buildGeometry()
   const material = new THREE.MeshStandardMaterial({
     vertexColors: part.texture !== 'bark',
     roughness: part.texture === 'bark' ? 1 : 0.93,
@@ -329,16 +417,17 @@ function buildPartMesh(
     }
     material.customProgramCacheKey = () => `xrift-wind-${part.name}-flutter`
   }
+  return { geo, mat: material }
+}
 
-  const mesh = new THREE.InstancedMesh(geometry, material, placements.length)
+/** インスタンス行列＋色の書き込み（ヒーロー/チャンク共用） */
+function fillInstances(mesh: THREE.InstancedMesh, placements: readonly Placement[]): void {
   const matrix = new THREE.Matrix4()
   const quaternion = new THREE.Quaternion()
   const euler = new THREE.Euler()
   const position = new THREE.Vector3()
   const scale = new THREE.Vector3()
   const tint = new THREE.Color()
-  const phase = new Float32Array(placements.length)
-
   for (let i = 0; i < placements.length; i++) {
     const p = placements[i]
     euler.set(0, p.rotY, 0)
@@ -347,15 +436,28 @@ function buildPartMesh(
     scale.set(p.scaleXZ, p.scaleY, p.scaleXZ)
     matrix.compose(position, quaternion, scale)
     mesh.setMatrixAt(i, matrix)
-    phase[i] = p.phase
     tint.setScalar(p.tint)
     mesh.setColorAt(i, tint)
   }
-
   mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage)
   mesh.instanceMatrix.needsUpdate = true
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
-  // 風シェーダが参照するインスタンスごとの位相属性
+}
+
+function buildPartMesh(
+  placements: readonly Placement[],
+  part: MeshPartSpec,
+  wind: WindUniforms,
+  textures: VegetationTextures,
+): THREE.InstancedMesh {
+  const { geo: geometry, mat: material } = createPartResources(part, wind, textures)
+  const mesh = new THREE.InstancedMesh(geometry, material, placements.length)
+  fillInstances(mesh, placements)
+  // 風シェーダが参照するインスタンスごとの位相属性（ヒーロー木のみ。
+  // チャンク mesh は共有 geometry のため aPhase を持たず、空間位相で
+  // ばらつかせる）
+  const phase = new Float32Array(placements.length)
+  for (let i = 0; i < placements.length; i++) phase[i] = placements[i].phase
   geometry.setAttribute('aPhase', new THREE.InstancedBufferAttribute(phase, 1))
 
   mesh.name = part.name
@@ -367,12 +469,81 @@ function buildPartMesh(
   return mesh
 }
 
+/** チャンクフィールドのグループ（共有リソース＋距離レンジ＋フィルタ） */
+interface FieldGroupSpec {
+  name: string
+  res: PartResources
+  castShadow: boolean
+  receiveShadow: boolean
+  /** チャンク中心距離 [min, max] メートル（max=Infinity で常時可視） */
+  range: readonly [number, number]
+  filter?: (p: Placement) => boolean
+}
+
+interface ChunkEntry {
+  mesh: THREE.InstancedMesh
+  min: number
+  max: number
+}
+
+interface ChunkRecord {
+  centerX: number
+  centerZ: number
+  entries: ChunkEntry[]
+}
+
+/**
+ * 高密度配置をチャンク単位に分割して InstancedMesh 群を作る。
+ * 各チャンク mesh は frustumCulled（boundingSphere はインスタンス込み）で、
+ * 距離レンジは useFrame のスロットル更新で visible を切り替える。
+ */
+function buildChunkField(
+  placements: readonly Placement[],
+  groups: readonly FieldGroupSpec[],
+  chunkSize: number,
+): { meshes: THREE.InstancedMesh[]; chunks: ChunkRecord[] } {
+  const meshes: THREE.InstancedMesh[] = []
+  const chunks: ChunkRecord[] = []
+  const n = Math.ceil(WORLD.size / chunkSize)
+  const buckets: Placement[][] = Array.from({ length: n * n }, () => [])
+  for (const p of placements) {
+    const qx = Math.min(n - 1, Math.max(0, Math.floor((p.x + WORLD.half) / chunkSize)))
+    const qz = Math.min(n - 1, Math.max(0, Math.floor((p.z + WORLD.half) / chunkSize)))
+    buckets[qz * n + qx].push(p)
+  }
+  for (let qz = 0; qz < n; qz++) {
+    for (let qx = 0; qx < n; qx++) {
+      const list = buckets[qz * n + qx]
+      if (list.length === 0) continue
+      const centerX = -WORLD.half + (qx + 0.5) * chunkSize
+      const centerZ = -WORLD.half + (qz + 0.5) * chunkSize
+      const entries: ChunkEntry[] = []
+      for (const g of groups) {
+        const sel = g.filter ? list.filter(g.filter) : list
+        if (sel.length === 0) continue
+        const mesh = new THREE.InstancedMesh(g.res.geo, g.res.mat, sel.length)
+        fillInstances(mesh, sel)
+        mesh.castShadow = g.castShadow
+        mesh.receiveShadow = g.receiveShadow
+        mesh.name = `${g.name}-${qx}-${qz}`
+        mesh.computeBoundingSphere()
+        if (mesh.boundingSphere) mesh.boundingSphere.radius += 0.8
+        meshes.push(mesh)
+        entries.push({ mesh, min: g.range[0], max: g.range[1] })
+      }
+      if (entries.length > 0) chunks.push({ centerX, centerZ, entries })
+    }
+  }
+  return { meshes, chunks }
+}
+
 export function Vegetation() {
   const wind = useMemo(createWindUniforms, [])
   const textures = useMemo(createVegetationTextures, [])
+  const visTimer = useRef(1)
 
-  const { meshes, colliders } = useMemo(() => {
-    const built: THREE.InstancedMesh[] = []
+  const built = useMemo(() => {
+    const heroMeshes: THREE.InstancedMesh[] = []
     let broadleafPlacements: Placement[] = []
     let cedarPlacements: Placement[] = []
     for (const spec of SPECIES) {
@@ -381,7 +552,7 @@ export function Vegetation() {
       if (spec.name === 'cedar') cedarPlacements = placements
       if (placements.length === 0) continue
       for (const part of spec.parts) {
-        built.push(buildPartMesh(placements, part, wind, textures))
+        heroMeshes.push(buildPartMesh(placements, part, wind, textures))
       }
       if (spec.lod) {
         const near: Placement[] = []
@@ -390,42 +561,128 @@ export function Vegetation() {
           if (spineDistance(p.x, p.z) <= spec.lod.nearDist) near.push(p)
           else far.push(p)
         }
-        if (near.length > 0) built.push(buildPartMesh(near, spec.lod.near, wind, textures))
-        if (far.length > 0) built.push(buildPartMesh(far, spec.lod.far, wind, textures))
+        if (near.length > 0) heroMeshes.push(buildPartMesh(near, spec.lod.near, wind, textures))
+        if (far.length > 0) heroMeshes.push(buildPartMesh(far, spec.lod.far, wind, textures))
       }
     }
+
+    // 高密度フィールドの共有リソース（芝生・森2段）
+    const grassRes = createPartResources(GRASS_PART, wind, textures)
+    const forestSimpleRes = createPartResources(FOREST_SIMPLE_PART, wind, textures)
+    const forestConeRes = createPartResources(FOREST_CONE_PART, wind, textures)
+
+    const grass = buildGrassLayout()
+    const grassA = buildChunkField(
+      grass,
+      [
+        {
+          name: 'grass-a',
+          res: grassRes,
+          castShadow: false,
+          receiveShadow: true,
+          range: [0, 150],
+          filter: (p) => p.tier === 0,
+        },
+      ],
+      100,
+    )
+    const grassB = buildChunkField(
+      grass,
+      [
+        {
+          name: 'grass-b',
+          res: grassRes,
+          castShadow: false,
+          receiveShadow: true,
+          range: [0, Infinity],
+          filter: (p) => p.tier === 1,
+        },
+      ],
+      200,
+    )
+    const forest = buildForestLayout()
+    const forestField = buildChunkField(
+      forest,
+      [
+        {
+          name: 'forest-simple',
+          res: forestSimpleRes,
+          castShadow: false,
+          receiveShadow: true,
+          range: [0, 240],
+        },
+        {
+          name: 'forest-cone',
+          res: forestConeRes,
+          castShadow: false,
+          receiveShadow: false,
+          range: [240, Infinity],
+        },
+      ],
+      100,
+    )
+
     return {
-      meshes: built,
+      heroMeshes,
+      chunkMeshes: [...grassA.meshes, ...grassB.meshes, ...forestField.meshes],
+      chunks: [...grassA.chunks, ...grassB.chunks, ...forestField.chunks],
       colliders: buildTreeColliders(broadleafPlacements, cedarPlacements),
+      forestTrimesh: buildForestTrimesh(forest),
+      shared: [grassRes, forestSimpleRes, forestConeRes] as PartResources[],
     }
   }, [wind, textures])
 
-  // 毎フレームはユーフォーム更新のみ（CPU ループなし）
-  useFrame((state) => {
+  // 毎フレーム: uTime 更新。0.2s スロットルでチャンク距離可視を更新。
+  useFrame((state, delta) => {
     wind.uTime.value = state.clock.elapsedTime
+    visTimer.current += delta
+    if (visTimer.current < 0.2) return
+    visTimer.current = 0
+    const cam = state.camera.position
+    for (const chunk of built.chunks) {
+      const d = Math.hypot(cam.x - chunk.centerX, cam.z - chunk.centerZ)
+      for (const e of chunk.entries) {
+        e.mesh.visible = d >= e.min && d <= e.max
+      }
+    }
   })
 
   useEffect(() => {
     return () => {
-      for (const mesh of meshes) {
+      for (const mesh of built.heroMeshes) {
         mesh.geometry.dispose()
         ;(mesh.material as THREE.Material).dispose()
         mesh.dispose()
       }
+      // チャンク mesh は instance バッファのみ所有（geo/mat は shared）
+      for (const mesh of built.chunkMeshes) mesh.dispose()
+      for (const res of built.shared) {
+        res.geo.dispose()
+        res.mat.dispose()
+      }
       textures.dispose()
     }
-  }, [meshes, textures])
+  }, [built, textures])
 
   return (
     <group name="vegetation">
-      {meshes.map((mesh) => (
+      {built.heroMeshes.map((mesh) => (
+        <primitive key={mesh.name} object={mesh} />
+      ))}
+      {built.chunkMeshes.map((mesh) => (
         <primitive key={mesh.name} object={mesh} />
       ))}
       {/* 幹 collider: 歩行時のすり抜け（木へのめり込み/通過）防止 */}
       <RigidBody type="fixed" colliders={false}>
-        {colliders.map((c, i) => (
+        {built.colliders.map((c, i) => (
           <CylinderCollider key={i} args={[c.halfH, c.r]} position={[c.x, c.y, c.z]} />
         ))}
+        {built.forestTrimesh && (
+          <TrimeshCollider
+            args={[built.forestTrimesh.vertices, built.forestTrimesh.indices]}
+            friction={0.9}
+          />
+        )}
       </RigidBody>
     </group>
   )

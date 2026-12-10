@@ -787,10 +787,12 @@ export function buildGrassTuftGeometry(): THREE.BufferGeometry {
   const lowland = new THREE.Color(PALETTE.lowlandGrass)
   const bank = new THREE.Color(PALETTE.bankGrass)
   const crop = new THREE.Color(PALETTE.fieldCrop)
+  const aged = new THREE.Color('#6d7355')
+  const deadTip = new THREE.Color('#a2905e')
   for (let i = 0; i < blades; i++) {
     const yaw = (i / blades) * Math.PI * 2 + (rand() - 0.5) * 0.7
-    const b = lowland.clone().lerp(bank, rand() * 0.5).multiplyScalar(0.6 + rand() * 0.1)
-    const t = lowland.clone().lerp(crop, 0.3 + rand() * 0.3).multiplyScalar(1.02 + rand() * 0.16)
+    const b = lowland.clone().lerp(bank, rand() * 0.5).lerp(aged, 0.2 + rand() * 0.2).multiplyScalar(0.52 + rand() * 0.12)
+    const t = lowland.clone().lerp(crop, 0.3 + rand() * 0.3).lerp(deadTip, 0.18 + rand() * 0.16).multiplyScalar(0.98 + rand() * 0.14)
     parts.push({
       geometry: bladeGeometry(0.022 + rand() * 0.008, 0.7 + rand() * 0.35, 0.15, {
         segments: 1,
@@ -809,6 +811,114 @@ export function buildGrassTuftGeometry(): THREE.BufferGeometry {
     })
   }
   return mergeColoredParts(parts, rand)
+}
+
+/**
+ * 芝生の房（4枚ブレード = 8三角形、古さ対応の灰olive×枯草先）。
+ * 高密度フィールド（chuck culling 付き）の A/B 両テンダで共有する。
+ * 8枚房より blades を増やしても三角形/房 が8に抑え、高密度化を可能にする。
+ */
+export function buildGrassTuftQuadGeometry(): THREE.BufferGeometry {
+  const rand = mulberry32(WORLD.seed * 977 + 87)
+  const parts: PartSpec[] = []
+  const blades = 4
+  const lowland = new THREE.Color(PALETTE.lowlandGrass)
+  const bank = new THREE.Color(PALETTE.bankGrass)
+  const crop = new THREE.Color(PALETTE.fieldCrop)
+  const aged = new THREE.Color('#6d7355')
+  const deadTip = new THREE.Color('#a2905e')
+  for (let i = 0; i < blades; i++) {
+    const yaw = (i / blades) * Math.PI * 2 + (rand() - 0.5) * 0.9
+    const b = lowland.clone().lerp(bank, rand() * 0.5).lerp(aged, 0.22 + rand() * 0.2).multiplyScalar(0.52 + rand() * 0.12)
+    const t = lowland.clone().lerp(crop, 0.25 + rand() * 0.25).lerp(deadTip, 0.2 + rand() * 0.2).multiplyScalar(0.98 + rand() * 0.14)
+    parts.push({
+      geometry: bladeGeometry(0.026 + rand() * 0.01, 0.72 + rand() * 0.33, 0.15, {
+        segments: 1,
+        curve: 0.25,
+      }),
+      color: b,
+      faceJitter: 0.08,
+      gradient: { base: b, tip: t, exponent: 1.1 },
+      matrix: bladeMatrix(
+        yaw,
+        0.26 + rand() * 0.36,
+        (rand() - 0.5) * 0.05,
+        0,
+        (rand() - 0.5) * 0.05,
+      ),
+    })
+  }
+  return mergeColoredParts(parts, rand)
+}
+
+/**
+ * スギの簡易木（森の高密度用 LOD、約36三角形）: 開き円柱の幹 + 3段の
+ * 開きコーンの樹冠 + 頂点カラー（根元暗→先明）。風シェーダは単位高さ
+ * 規約のまま動作する。240m 級の距離帯で詳細LODの代わりに使う。
+ */
+export function buildCedarSimpleGeometry(): THREE.BufferGeometry {
+  const dark = new THREE.Color(PALETTE.cedarDark)
+  const mid = new THREE.Color(PALETTE.cedarLight)
+  const parts: PartSpec[] = []
+
+  // 幹: 6辺の開き円柱（y 0〜0.55）
+  const trunk = new THREE.CylinderGeometry(0.014, 0.034, 0.55, 6, 1, true)
+  trunk.translate(0, 0.275, 0)
+  parts.push({
+    geometry: trunk,
+    color: 0x5a4632,
+    faceJitter: 0.1,
+    gradient: {
+      base: new THREE.Color('#4c3b2a'),
+      tip: new THREE.Color('#6e5540'),
+      exponent: 1,
+    },
+  })
+
+  // 樹冠: 3段のコーン（y 0.26〜1.00）
+  const tiers: ReadonlyArray<readonly [number, number, number]> = [
+    [0.165, 0.4, 0.26],
+    [0.125, 0.36, 0.5],
+    [0.075, 0.32, 0.68],
+  ]
+  tiers.forEach(([r, h, y], i) => {
+    const cone = new THREE.ConeGeometry(r, h, 8, 1, true)
+    cone.translate(0, y + h / 2, 0)
+    parts.push({
+      geometry: cone,
+      color: 0,
+      faceJitter: 0.14,
+      gradient: {
+        base: dark.clone().multiplyScalar(0.78 + i * 0.1),
+        tip: mid.clone().lerp(dark, 0.3 - i * 0.12),
+        exponent: 1,
+      },
+    })
+  })
+  return mergeColoredParts(parts, mulberry32(WORLD.seed * 977 + 29))
+}
+
+/**
+ * スギの超ローポリコーン（森林の遠景 LOD、7三角形）: 240m 以遠では
+ * 輪郭だけ見せ、三角形予算を最小化する。頂点カラーは根元暗→先明。
+ */
+export function buildCedarConeGeometry(): THREE.BufferGeometry {
+  const g = new THREE.ConeGeometry(0.17, 1.0, 7, 1, true)
+  g.translate(0, 0.5, 0)
+  const pos = g.getAttribute('position') as THREE.BufferAttribute
+  const colors = new Float32Array(pos.count * 3)
+  const dark = new THREE.Color(PALETTE.cedarDark)
+  const light = new THREE.Color(PALETTE.cedarLight)
+  const c = new THREE.Color()
+  for (let i = 0; i < pos.count; i++) {
+    const t = THREE.MathUtils.clamp(pos.getY(i), 0, 1)
+    c.copy(dark).lerp(light, 0.22 + 0.6 * t)
+    colors[i * 3] = c.r
+    colors[i * 3 + 1] = c.g
+    colors[i * 3 + 2] = c.b
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  return g
 }
 
 /** イネの房: 弧状ブレード5枚 + 黄金の穗2本（fieldCrop ↔ riceStraw） */

@@ -2,12 +2,14 @@
  * 植生: スギヒーロー＋高密度の森＋広葉樹＋竹林＋芦/葦＋芝生(2テンダ)＋イネ
  *
  * - 木はすべてプロシージャルテクスチャを当てる（幹=バーク、樹冠=斑紋、
- *   広葉樹 near=葉テクスチャの葉カード alphaTest）。
- *   ヒーロー スギの樹冠は歩行スライン距離で LOD 分割（near/far）。
- * - 高密度の森（縁の山塊＋hill、約6.4万本 ≈ スギ100倍）は 100m チャンク
- *   ＋チャンク中心距離で 2 段 LOD: ≤240m=簡易スギ(36三角形)、
- *   >240m=コーン(7三角形)。チャンクごとに 2 mesh を持ち（時間的に
- *   排他）、frustum culling＋0.2s スロットルの距離可視更新で描画。
+ *   広葉樹 near=葉テクスチャの葉カード alphaTest、スギ near=針葉テクスチャ
+ *   の針葉カード alphaTest、竹=縦繊維テクスチャ）。ヒーロー スギの樹冠は
+ *   歩行スライン距離で LOD 分割（near/far）。
+ * - 高密度の森（縁の山塊＋hill、約6.4万本 ≈ スギ100倍）は 50m チャンク
+ *   ＋チャンク中心距離で 3 段 LOD: ≤140m=針葉カード約640枚＋バーク幹、
+ *   140〜240m=簡易スギ(36三角形)、>240m=コーン(7三角形)。チャンクご
+ *   に 4 mesh を持ち（時間的に排他）、frustum culling＋0.2s スロットル
+ *   の距離可視更新で描画。
  * - 芝生 約92万房（15倍）: tier0=歩行スライン 0.48m 密カーペット
  *   （可視 ≤150m、100m チャンク）、tier1=全面 1.15m アンダーレイ
  *   （常時可視、200m チャンク、frustum culling）。4枚ブレード8三角形。
@@ -28,12 +30,15 @@ import { applyWind, createWindUniforms, type WindShape, type WindUniforms } from
 import {
   buildBambooGeometry,
   buildBroadleafCrownGeometry,
+  buildBroadleafFarLeafCardsGeometry,
   buildBroadleafLeafCardsGeometry,
   buildBroadleafTrunkGeometry,
   buildCedarConeGeometry,
   buildCedarCrownGeometry,
+  buildCedarNeedleCardsGeometry,
   buildCedarSimpleGeometry,
   buildCedarTrunkGeometry,
+  buildForestCedarCardsGeometry,
   buildGrassTuftQuadGeometry,
   buildRiceTuftGeometry,
   buildReedGeometry,
@@ -61,7 +66,7 @@ interface MeshPartSpec {
   doubleSided: boolean
   castShadow: boolean
   /** プロシージャルテクスチャの割り当て（未指定 = 頂点カラーのみ） */
-  texture?: 'bark' | 'foliage' | 'leaf'
+  texture?: 'bark' | 'foliage' | 'leaf' | 'needle' | 'bamboo'
   /** 風のたわみに重ねる高周数の葉房 flutter（葉のざわめき。amp はメートル） */
   flutter?: { amp: number; speed: number }
 }
@@ -78,6 +83,8 @@ interface SpeciesSpec {
     /** near 配置で追加描画するメッシュ（広葉樹の葉カード等） */
     nearExtra?: readonly MeshPartSpec[]
     far: MeshPartSpec
+    /** far 配置で追加描画するメッシュ（広葉樹の低詳細幹等） */
+    farExtra?: readonly MeshPartSpec[]
   }
 }
 
@@ -105,6 +112,10 @@ const SPECIES: readonly SpeciesSpec[] = [
         texture: 'bark',
       },
     ],
+    // 幹・樹冠 LOD: near=内部ダーク小房＋針葉カード約8700枚（樹冠表面は
+    // 針葉カード全面） / far=層状葉房 whorl 16段（外輪垂れ＋内輪立ち・
+    // 块フィラーなし）＋頂上スパイク。カードの wind・flutter は樹冠と
+    // 同一パラメタ（たわみが一致し乖離しない）。
     lod: {
       nearDist: 90,
       near: {
@@ -117,6 +128,20 @@ const SPECIES: readonly SpeciesSpec[] = [
         texture: 'foliage',
         flutter: { amp: 0.03, speed: 2.2 },
       },
+      nearExtra: [
+        {
+          name: 'cedar-needles-near',
+          buildGeometry: buildCedarNeedleCardsGeometry,
+          wind: CEDAR_WIND,
+          // flutter は crown-near と同一パラメタ（たわみが一致しカードが
+          // 樹冠・幹から乖離しない）
+          flutter: { amp: 0.03, speed: 2.2 },
+          flatShading: false,
+          doubleSided: true,
+          castShadow: true,
+          texture: 'needle',
+        },
+      ],
       far: {
         name: 'cedar-crown-far',
         buildGeometry: () => buildCedarCrownGeometry('far'),
@@ -132,18 +157,10 @@ const SPECIES: readonly SpeciesSpec[] = [
   {
     name: 'broadleaf',
     build: buildBroadleafLayout,
-    parts: [
-      {
-        name: 'broadleaf-trunk',
-        buildGeometry: buildBroadleafTrunkGeometry,
-        wind: BROADLEAF_WIND,
-        flatShading: false,
-        doubleSided: false,
-        castShadow: true,
-        texture: 'bark',
-      },
-    ],
-    // 樹冠 LOD: near=全枝先葉房＋葉カード（高精細）/ far=本枝先のみ
+    parts: [],
+    // 幹・樹冠 LOD: near=3段湾曲枝（高精細）＋葉カード約22000枚（樹冠表面は
+    // 葉カード全面・内部は暗色小房） / far=2段湾曲枝＋枝に沿った葉カード
+    // 約3300枚（bentSegmentPoint アンカー一致）＋内部ダーク小房（表面塊なし）。
     lod: {
       nearDist: 42,
       near: {
@@ -157,6 +174,15 @@ const SPECIES: readonly SpeciesSpec[] = [
         texture: 'foliage',
       },
       nearExtra: [
+        {
+          name: 'broadleaf-trunk-near',
+          buildGeometry: () => buildBroadleafTrunkGeometry('near'),
+          wind: BROADLEAF_WIND,
+          flatShading: false,
+          doubleSided: false,
+          castShadow: true,
+          texture: 'bark',
+        },
         {
           name: 'broadleaf-leaves-near',
           buildGeometry: buildBroadleafLeafCardsGeometry,
@@ -180,6 +206,29 @@ const SPECIES: readonly SpeciesSpec[] = [
         castShadow: true,
         texture: 'foliage',
       },
+      farExtra: [
+        {
+          name: 'broadleaf-trunk-far',
+          buildGeometry: () => buildBroadleafTrunkGeometry('far'),
+          wind: BROADLEAF_WIND,
+          flatShading: false,
+          doubleSided: false,
+          castShadow: true,
+          texture: 'bark',
+        },
+        {
+          name: 'broadleaf-leaves-far',
+          buildGeometry: buildBroadleafFarLeafCardsGeometry,
+          wind: BROADLEAF_WIND,
+          // flutter は crown-far と同一パラメタ（たわみが一致しカードが
+          // 葉房から乖離しない）
+          flutter: { amp: 0.03, speed: 2.6 },
+          flatShading: false,
+          doubleSided: true,
+          castShadow: false,
+          texture: 'leaf',
+        },
+      ],
     },
   },
   {
@@ -193,6 +242,7 @@ const SPECIES: readonly SpeciesSpec[] = [
         flatShading: true,
         doubleSided: false,
         castShadow: true,
+        texture: 'bamboo',
       },
     ],
   },
@@ -236,7 +286,31 @@ const GRASS_PART: MeshPartSpec = {
   castShadow: false,
 }
 
-/** 森スギ 近帯（≤240m）: 簡易木 36 三角形 */
+/** 森スギ 近帯（チャンク中心 ≤140m）: 針葉カード約640枚（ヒーローと同一
+ *  テクスチャ・輝度補正）。flutter もヒーロー針葉と同一パラメタ。 */
+const FOREST_CARD_PART: MeshPartSpec = {
+  name: 'forest-card',
+  buildGeometry: buildForestCedarCardsGeometry,
+  wind: CEDAR_WIND,
+  flutter: { amp: 0.03, speed: 2.2 },
+  flatShading: false,
+  doubleSided: true,
+  castShadow: false,
+  texture: 'needle',
+}
+
+/** 森スギ 近帯の幹: ヒーロー スギと同一のバークテクスチャ幹 */
+const FOREST_CARD_TRUNK_PART: MeshPartSpec = {
+  name: 'forest-card-trunk',
+  buildGeometry: buildCedarTrunkGeometry,
+  wind: CEDAR_WIND,
+  flatShading: false,
+  doubleSided: false,
+  castShadow: false,
+  texture: 'bark',
+}
+
+/** 森スギ 中帯（140〜240m）: 簡易木 36 三角形 */
 const FOREST_SIMPLE_PART: MeshPartSpec = {
   name: 'forest-simple',
   buildGeometry: buildCedarSimpleGeometry,
@@ -409,6 +483,15 @@ function createPartResources(
     material.map = textures.leaf
     material.alphaTest = 0.45
     material.roughness = 0.85
+  } else if (part.texture === 'needle') {
+    // 針葉カード: 針葉スプレーテクスチャの alpha 切り抜き
+    material.map = textures.needle
+    material.alphaTest = 0.5
+    material.roughness = 0.88
+  } else if (part.texture === 'bamboo') {
+    // 竹: 細い縦繊維テクスチャ（ほぼ白基調、色調は頂点カラー）
+    material.map = textures.bamboo
+    material.roughness = 0.72
   }
   applyWind(material, wind, part.wind, `xrift-wind-${part.name}`)
   if (part.flutter) {
@@ -592,12 +675,21 @@ export function Vegetation() {
             }
           }
         }
-        if (far.length > 0) heroMeshes.push(buildPartMesh(far, spec.lod.far, wind, textures))
+        if (far.length > 0) {
+          heroMeshes.push(buildPartMesh(far, spec.lod.far, wind, textures))
+          if (spec.lod.farExtra) {
+            for (const fp of spec.lod.farExtra) {
+              heroMeshes.push(buildPartMesh(far, fp, wind, textures))
+            }
+          }
+        }
       }
     }
 
     // 高密度フィールドの共有リソース（芝生・森2段）
     const grassRes = createPartResources(GRASS_PART, wind, textures)
+    const forestCardRes = createPartResources(FOREST_CARD_PART, wind, textures)
+    const forestCardTrunkRes = createPartResources(FOREST_CARD_TRUNK_PART, wind, textures)
     const forestSimpleRes = createPartResources(FOREST_SIMPLE_PART, wind, textures)
     const forestConeRes = createPartResources(FOREST_CONE_PART, wind, textures)
 
@@ -635,11 +727,25 @@ export function Vegetation() {
       forest,
       [
         {
+          name: 'forest-card',
+          res: forestCardRes,
+          castShadow: false,
+          receiveShadow: true,
+          range: [0, 140],
+        },
+        {
+          name: 'forest-card-trunk',
+          res: forestCardTrunkRes,
+          castShadow: false,
+          receiveShadow: true,
+          range: [0, 140],
+        },
+        {
           name: 'forest-simple',
           res: forestSimpleRes,
           castShadow: false,
           receiveShadow: true,
-          range: [0, 240],
+          range: [140, 240],
         },
         {
           name: 'forest-cone',
@@ -649,7 +755,7 @@ export function Vegetation() {
           range: [240, Infinity],
         },
       ],
-      100,
+      50,
     )
 
     return {
@@ -658,7 +764,13 @@ export function Vegetation() {
       chunks: [...grassA.chunks, ...grassB.chunks, ...forestField.chunks],
       colliders: buildTreeColliders(broadleafPlacements, cedarPlacements),
       forestTrimesh: buildForestTrimesh(forest),
-      shared: [grassRes, forestSimpleRes, forestConeRes] as PartResources[],
+      shared: [
+        grassRes,
+        forestCardRes,
+        forestCardTrunkRes,
+        forestSimpleRes,
+        forestConeRes,
+      ] as PartResources[],
     }
   }, [wind, textures])
 

@@ -12,6 +12,11 @@
  * - leaf: 広葉樹の単葉（卵形＋鋸歯＋羽状脈＋葉柄）。Canvas 2D のパス
  *   描画で葉の外側を透明にし、alphaTest マテリアルで切り抜く（near LOD
  *   の葉カード用）。ほぼ白基調＝色調は頂点カラー側が担う。
+ * - needle: スギの針葉（扇状スプレー＋錐形葉＋小枝）。Canvas 2D のパス
+ *   描画でスプレーの外側を透明にし、alphaTest マテリアルで切り抜く
+ *   （near LOD の針葉カード用）。leaf と同様ほぼ白基調＝色調は頂点カラー側。
+ * - bamboo: 竹の culm・葉の細い縦繊維＋乾季の黄化斑。ほぼ白基調（色調は
+ *   頂点カラー側）、シームレス（vnoise の独立周期）。
  *
  * 生成はコンポーネント側の useMemo で 1 回だけ行い、アンマウント時は
  * dispose() を呼ぶこと（サイズ 256、ミップマップは自動）。
@@ -222,6 +227,200 @@ function createLeafTexture(seed: number): THREE.CanvasTexture {
   return tex
 }
 
+/**
+ * スギの針葉スプレー（錐形葉の扇状スプレー＋小枝）を 1 枚描く。
+ * Canvas 2D パス描画、スプレーの外側は透明（alphaTest で切り抜く）。
+ * 構造: 不透明な扇_underlay（密度の担保）＋縁の鋸牙状の針先＋明暗の針
+ * ストロール（詳細）。ほぼ白〜黄緑の基調（頂点カラーで葉ごとの色調を
+ * 変える）。Canvas 上端＝スプレー先（CanvasTexture flipY 既定で v=1 が先）。
+ */
+function createNeedleTexture(seed: number): THREE.CanvasTexture {
+  const size = 512
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('2d context unavailable')
+  const rand = mulberry32(seed)
+
+  const cx = size / 2
+  const baseY = size * 0.96 // スプレーの根元（取り付き）
+  const len = size * 0.9 // 最長針の長さ
+  const spread = 1.02 // 扇開き半角（rad ≈ 58°）
+
+  // 針の方向・長さ（共有: underlay 縁と針ストロールで揃える）
+  const nNeedles = 52
+  const needles: Array<{ a: number; L: number; bow: number }> = []
+  for (let i = 0; i < nNeedles; i++) {
+    const f = i / (nNeedles - 1)
+    const a = (f - 0.5) * 2 * spread + (rand() - 0.5) * 0.1
+    const L = len * (0.52 + 0.48 * Math.cos(a * 0.72)) * (0.84 + rand() * 0.3)
+    needles.push({ a, L, bow: (rand() - 0.5) * 0.2 * L })
+  }
+
+  // --- 1) 扇 underlay: 根元で融合した不透明の塊（密度の土台） ---
+  // 縁は針先まで達する鋸牙状ポリライン（半径を針ごとに同期）
+  ctx.beginPath()
+  ctx.moveTo(cx - size * 0.03, baseY)
+  for (const nd of needles) {
+    const rMid = nd.L * 0.62 // 中间は針先より内側（塊）
+    const mx = cx + Math.sin(nd.a) * rMid
+    const my = baseY - Math.cos(nd.a) * rMid
+    ctx.lineTo(mx, my)
+    const tx = cx + Math.sin(nd.a) * nd.L * 0.92
+    const ty = baseY - Math.cos(nd.a) * nd.L * 0.92
+    ctx.lineTo(tx, ty) // 鋸牙の先
+  }
+  ctx.lineTo(cx + size * 0.03, baseY)
+  ctx.closePath()
+  const under = ctx.createLinearGradient(0, baseY, 0, baseY - len)
+  under.addColorStop(0, '#c3cfa6')
+  under.addColorStop(0.5, '#d4deba')
+  under.addColorStop(1, '#e4ead2')
+  ctx.fillStyle = under
+  ctx.fill()
+
+  // --- 2) 針ストロール: underlay の上に明暗の線（質感の詳細） ---
+  for (let i = 0; i < nNeedles; i++) {
+    const nd = needles[i]
+    const tx = cx + Math.sin(nd.a) * nd.L
+    const ty = baseY - Math.cos(nd.a) * nd.L
+    const mx = cx + Math.sin(nd.a) * nd.L * 0.55 + Math.cos(nd.a) * nd.bow
+    const my = baseY - Math.cos(nd.a) * nd.L * 0.55 + Math.sin(nd.a) * nd.bow
+    // 中心明 → 縁暗
+    const edge = Math.abs(i / (nNeedles - 1) - 0.5) * 2
+    const l = 0.5 + 0.5 * (1 - edge) * (0.7 + rand() * 0.6)
+    const r = Math.round(200 + 50 * l)
+    const g = Math.round(210 + 42 * l)
+    const b = Math.round(168 + 56 * l)
+    ctx.beginPath()
+    ctx.moveTo(cx, baseY)
+    ctx.quadraticCurveTo(mx, my, tx, ty)
+    ctx.strokeStyle = `rgba(${r},${g},${b},${(0.75 + rand() * 0.25).toFixed(2)})`
+    ctx.lineWidth = 1.8 + rand() * 2.4
+    ctx.lineCap = 'round'
+    ctx.stroke()
+    // 小針（羽毛状）: 主針に沿って短い枝葉
+    const qbez = (s: number): [number, number] => {
+      const w0 = (1 - s) * (1 - s)
+      const w1 = 2 * (1 - s) * s
+      const w2 = s * s
+      return [w0 * cx + w1 * mx + w2 * tx, w0 * baseY + w1 * my + w2 * ty]
+    }
+    const extras = 2 + Math.floor(rand() * 2)
+    for (let k = 0; k < extras; k++) {
+      const s = 0.4 + 0.45 * rand()
+      const [px, py] = qbez(s)
+      const a2 = nd.a + (rand() - 0.5) * 1.1
+      const L2 = nd.L * (0.16 + rand() * 0.16)
+      ctx.beginPath()
+      ctx.moveTo(px, py)
+      ctx.lineTo(px + Math.sin(a2) * L2, py - Math.cos(a2) * L2)
+      ctx.strokeStyle = 'rgba(216,230,190,0.85)'
+      ctx.lineWidth = 1.2 + rand() * 1.0
+      ctx.stroke()
+    }
+  }
+
+  // --- 3) 根元の茎 ---
+  ctx.beginPath()
+  ctx.moveTo(cx, size * 0.995)
+  ctx.lineTo(cx, baseY - len * 0.3)
+  ctx.strokeStyle = 'rgba(146,146,106,0.95)'
+  ctx.lineWidth = 5
+  ctx.lineCap = 'round'
+  ctx.stroke()
+
+  // --- 4) 根元の影（暗いオリーブの短い針） ---
+  for (let i = 0; i < 8; i++) {
+    const a = (rand() - 0.5) * 1.2
+    const L = len * (0.12 + rand() * 0.22)
+    ctx.beginPath()
+    ctx.moveTo(cx, baseY)
+    ctx.lineTo(cx + Math.sin(a) * L, baseY - Math.cos(a) * L)
+    ctx.strokeStyle = 'rgba(92,106,68,0.55)'
+    ctx.lineWidth = 2.2 + rand() * 2
+    ctx.stroke()
+  }
+
+  // --- 5) 虫食い斑（暗い点） ---
+  for (let i = 0; i < 3; i++) {
+    const s = 0.3 + rand() * 0.5
+    const x = cx + (rand() * 2 - 1) * size * 0.18
+    const y = baseY - s * len * 0.7
+    ctx.beginPath()
+    ctx.arc(x, y, 1.5 + rand() * 3, 0, Math.PI * 2)
+    ctx.fillStyle = 'rgba(118,102,58,0.5)'
+    ctx.fill()
+  }
+  // --- 6) 小穴 2〜3（destination-out → alphaTest で抜ける） ---
+  for (let i = 0; i < 3; i++) {
+    const x = cx + (rand() * 2 - 1) * size * 0.22
+    const y = baseY - (0.4 + rand() * 0.45) * len
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.beginPath()
+    ctx.arc(x, y, 2 + rand() * 4, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.globalCompositeOperation = 'source-over'
+  }
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.wrapS = THREE.ClampToEdgeWrapping
+  tex.wrapT = THREE.ClampToEdgeWrapping
+  tex.anisotropy = 4
+  return tex
+}
+
+/**
+ * 竹の culm・葉テクスチャ: 細い縦繊維＋斑＋乾季の黄化斑。ほぼ白基調
+ * （色調は頂点カラーが担う）。vnoise の独立周期で u/v シームレス。
+ */
+function createBambooTexture(seed: number): THREE.CanvasTexture {
+  const size = 256
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('2d context unavailable')
+  const img = ctx.createImageData(size, size)
+  const d = img.data
+  /** 古さ: 枯れ草（straw drying） */
+  const straw = { r: 172, g: 156, b: 104 }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size
+      const v = y / size
+      const fiber = streakFbm(u, v, 30, 2, seed) // 主縦繊維
+      const fine = streakFbm(u + 0.37, v + 0.11, 64, 5, seed + 1) // 細繊維
+      const mottle = vnoise(u, v, 7, 7, seed + 2) // culm 斑
+      const dry = sstep(0.55, 0.8, vnoise(u + 0.21, v + 0.43, 3, 4, seed + 3)) // 黄化斑
+      let lum = 0.84 + 0.16 * fiber + 0.08 * (fine - 0.5) + 0.06 * (mottle - 0.5)
+      lum = Math.min(1.08, Math.max(0.7, lum))
+      let r = lum * 236
+      let g = lum * 244
+      let b = lum * 220
+      // 古さ: 乾季の黄化（straw）を斑入りで
+      r += (straw.r - r) * dry * 0.3
+      g += (straw.g - g) * dry * 0.3
+      b += (straw.b - b) * dry * 0.3
+      const o = (y * size + x) * 4
+      d[o] = r
+      d[o + 1] = g
+      d[o + 2] = b
+      d[o + 3] = 255
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.repeat.set(2, 3)
+  tex.anisotropy = 4
+  return tex
+}
+
 export interface VegetationTextures {
   /** スギ幹: 縦繊維の樹皮 */
   bark: TextureSet
@@ -229,6 +428,10 @@ export interface VegetationTextures {
   foliage: TextureSet
   /** 広葉樹の葉カード: 単葉テクスチャ（alpha 切り抜き・ほぼ白基調） */
   leaf: THREE.CanvasTexture
+  /** スギの針葉カード: 針葉スプレーテクスチャ（alpha 切り抜き・ほぼ白基調） */
+  needle: THREE.CanvasTexture
+  /** 竹の culm・葉: 細い縦繊維＋黄化斑（ほぼ白基調） */
+  bamboo: THREE.CanvasTexture
   dispose(): void
 }
 
@@ -304,14 +507,24 @@ export function createVegetationTextures(): VegetationTextures {
   // --- leaf: 広葉樹の単葉（alphaTest 切り抜き、ほぼ白基調） ---
   const leafTex = createLeafTexture(seed + 113)
 
+  // --- needle: スギの針葉スプレー（alphaTest 切り抜き、ほぼ白基調） ---
+  const needleTex = createNeedleTexture(seed + 137)
+
+  // --- bamboo: 竹の縦繊維（ほぼ白基調、頂点カラーに重ねる） ---
+  const bambooTex = createBambooTexture(seed + 151)
+
   return {
     bark: barkSet,
     foliage: foliageSet,
     leaf: leafTex,
+    needle: needleTex,
+    bamboo: bambooTex,
     dispose() {
       barkSet.dispose()
       foliageSet.dispose()
       leafTex.dispose()
+      needleTex.dispose()
+      bambooTex.dispose()
     },
   }
 }

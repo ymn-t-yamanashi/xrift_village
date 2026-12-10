@@ -2,7 +2,7 @@
   "world": {
     "distDir": "./dist",
     "title": "Inaka",
-    "description": "川と田んぼ、杉の森と田舎道が広がる1km平方の日本の田舎。昼間の穏やかな光の中を歩ける。ローカルLLM（Qwen4-35B-A3B-Balanced.strata）のみで制作。",
+    "description": "川と田んぼ、杉の森と田舎道が広がる1km平方の田舎。昼間の穏やかな光の中を歩ける。ローカルLLM（Qwen4-35B-A3B-Balanced.strata）のみで制作。",
     "thumbnailPath": "thumbnail.png",
     "buildCommand": "npm run build",
     "ignore": [

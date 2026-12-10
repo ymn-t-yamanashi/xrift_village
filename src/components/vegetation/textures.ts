@@ -9,13 +9,16 @@
  *   縦方向の繊維ストライプ＋はがれ plate ＋亀裂を表現する。
  * - foliage: 樹冠の斑紋。頂点カラーに掛けるほぼ白〜黄緑のモットル
  *   （平均輝度高め）で、遠景でも色調が崩れない。
+ * - leaf: 広葉樹の単葉（卵形＋鋸歯＋羽状脈＋葉柄）。Canvas 2D のパス
+ *   描画で葉の外側を透明にし、alphaTest マテリアルで切り抜く（near LOD
+ *   の葉カード用）。ほぼ白基調＝色調は頂点カラー側が担う。
  *
  * 生成はコンポーネント側の useMemo で 1 回だけ行い、アンマウント時は
  * dispose() を呼ぶこと（サイズ 256、ミップマップは自動）。
  */
 import * as THREE from 'three'
 import { PALETTE, WORLD } from '../../constants'
-import { hash2D } from '../../terrain/noise'
+import { hash2D, mulberry32 } from '../../terrain/noise'
 import { makeTextureSet, type TextureSet } from '../../utils/textures'
 
 const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10)
@@ -57,11 +60,175 @@ function streakFbm(u: number, v: number, fu: number, fv: number, seed: number, o
   return sum / norm
 }
 
+const sstep = (a: number, b: number, x: number): number => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+
+/**
+ * 広葉樹の単葉（卵形＋鋸歯＋羽状脈＋葉柄）を 1 枚描く。
+ * Canvas 2D パス描画、葉の外側は透明（alphaTest で切り抜く）。
+ * ほぼ白〜黄緑の基調（頂点カラーで葉ごとの色調を変える）。
+ * Canvas 上端＝葉先（CanvasTexture flipY 既定で v=1 が葉先）。
+ */
+function createLeafTexture(seed: number): THREE.CanvasTexture {
+  const size = 512
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('2d context unavailable')
+  const rand = mulberry32(seed)
+
+  const cx = size / 2
+  const baseY = size * 0.9 // 葉の根元（葉柄の取り付き）
+  const tipY = size * 0.05 // 葉先（Canvas 上端 = v=1）
+  const len = baseY - tipY
+  const maxHalf = size * 0.31
+
+  /** 半幅プロファイル: t≈0.4 で最大・根元は心形・鋸歯・僅かな非対称 */
+  const halfWidth = (t: number, side: number): number => {
+    const s = Math.sin(Math.PI * Math.pow(t, 0.68))
+    const cordate = 1 + 0.18 * sstep(0.16, 0, t)
+    const teeth = 1 + 0.05 * Math.abs(Math.sin(t * Math.PI * 30 + side * 1.7))
+    const asym = 1 + 0.04 * Math.sin(t * 8.7 + side * 5.3)
+    return maxHalf * s * cordate * teeth * asym
+  }
+
+  const traceOutline = (): void => {
+    ctx.beginPath()
+    const n = 180
+    for (let i = 0; i <= n; i++) {
+      const t = i / n
+      const x = cx - halfWidth(t, 0)
+      const y = baseY - t * len
+      if (i === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    for (let i = n; i >= 0; i--) {
+      const t = i / n
+      ctx.lineTo(cx + halfWidth(t, 1), baseY - t * len)
+    }
+    ctx.closePath()
+  }
+
+  // 葉身の塗り（先明る→根元やや暗）
+  const grad = ctx.createLinearGradient(0, tipY, 0, baseY)
+  grad.addColorStop(0, '#ccd9b0')
+  grad.addColorStop(0.45, '#b5c997')
+  grad.addColorStop(1, '#94ac78')
+  traceOutline()
+  ctx.fillStyle = grad
+  ctx.fill()
+
+  // 斑紋＋側脈＋主脈（葉の内側にクリップ）
+  ctx.save()
+  traceOutline()
+  ctx.clip()
+  for (let i = 0; i < 16; i++) {
+    const t = 0.1 + rand() * 0.85
+    const y = baseY - t * len
+    const x = cx + (rand() * 2 - 1) * halfWidth(t, 0) * 0.85
+    const rad = size * (0.03 + rand() * 0.07)
+    const a = 0.05 + rand() * 0.08
+    const g2 = ctx.createRadialGradient(x, y, 0, x, y, rad)
+    g2.addColorStop(0, rand() > 0.5 ? `rgba(96,118,70,${a})` : `rgba(216,228,182,${a})`)
+    g2.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.fillStyle = g2
+    ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2)
+  }
+  // 側脈: 主脈から縁へ弧形に抜ける（陰のライン + 明のライン）
+  const pairs = 7
+  for (let i = 0; i < pairs; i++) {
+    const t0 = 0.08 + (i / pairs) * 0.74 + rand() * 0.02
+    const y0 = baseY - t0 * len
+    for (const side of [-1, 1] as const) {
+      const tEnd = Math.min(t0 + 0.13, 0.97)
+      const yEnd = baseY - tEnd * len
+      const xEnd = cx + side * halfWidth(tEnd, side > 0 ? 1 : 0) * 0.92
+      const xMid = cx + side * halfWidth(t0 + 0.06, side > 0 ? 1 : 0) * 0.5
+      const yMid = baseY - (t0 + 0.05) * len
+      ctx.beginPath()
+      ctx.moveTo(cx, y0 + 1.6)
+      ctx.quadraticCurveTo(xMid, yMid + 1.6, xEnd, yEnd + 1.6)
+      ctx.strokeStyle = 'rgba(88,110,64,0.3)'
+      ctx.lineWidth = 1.4
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(cx, y0)
+      ctx.quadraticCurveTo(xMid, yMid, xEnd, yEnd)
+      ctx.strokeStyle = 'rgba(228,238,200,0.8)'
+      ctx.lineWidth = 2.4 - i * 0.18
+      ctx.stroke()
+    }
+  }
+  // 主脈（中央の太い明線 + 陰）
+  ctx.beginPath()
+  ctx.moveTo(cx, baseY)
+  ctx.quadraticCurveTo(cx + size * 0.01, (baseY + tipY) / 2, cx, tipY + 4)
+  ctx.strokeStyle = 'rgba(230,240,204,0.9)'
+  ctx.lineWidth = 4
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.moveTo(cx + 2.2, baseY)
+  ctx.quadraticCurveTo(cx + size * 0.01 + 2.2, (baseY + tipY) / 2, cx + 1.6, tipY + 8)
+  ctx.strokeStyle = 'rgba(90,112,66,0.3)'
+  ctx.lineWidth = 1.5
+  ctx.stroke()
+  ctx.restore()
+
+  // 縁の定義（輪郭を暗緑でなぞる）
+  traceOutline()
+  ctx.strokeStyle = 'rgba(70,92,50,0.45)'
+  ctx.lineWidth = 2
+  ctx.stroke()
+
+  // 葉柄
+  ctx.beginPath()
+  ctx.moveTo(cx, baseY - 2)
+  ctx.lineTo(cx - size * 0.005, size * 0.985)
+  ctx.strokeStyle = '#8a7a4e'
+  ctx.lineWidth = 5
+  ctx.lineCap = 'round'
+  ctx.stroke()
+
+  // 虫食い斑（暗い点）
+  for (let i = 0; i < 3; i++) {
+    const t = 0.2 + rand() * 0.6
+    const x = cx + (rand() * 2 - 1) * halfWidth(t, 0) * 0.7
+    const y = baseY - t * len
+    ctx.beginPath()
+    ctx.arc(x, y, 1.5 + rand() * 3, 0, Math.PI * 2)
+    ctx.fillStyle = 'rgba(96,84,48,0.55)'
+    ctx.fill()
+  }
+  // 小穴 1〜2（destination-out → alphaTest で抜ける）
+  for (let i = 0; i < 2; i++) {
+    const t = 0.25 + rand() * 0.5
+    const x = cx + (rand() * 2 - 1) * halfWidth(t, 0) * 0.6
+    const y = baseY - t * len
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.beginPath()
+    ctx.arc(x, y, 2 + rand() * 3.5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.globalCompositeOperation = 'source-over'
+  }
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.wrapS = THREE.ClampToEdgeWrapping
+  tex.wrapT = THREE.ClampToEdgeWrapping
+  tex.anisotropy = 4
+  return tex
+}
+
 export interface VegetationTextures {
   /** スギ幹: 縦繊維の樹皮 */
   bark: TextureSet
   /** 樹冠斑紋（頂点カラーに掛ける） */
   foliage: TextureSet
+  /** 広葉樹の葉カード: 単葉テクスチャ（alpha 切り抜き・ほぼ白基調） */
+  leaf: THREE.CanvasTexture
   dispose(): void
 }
 
@@ -134,12 +301,17 @@ export function createVegetationTextures(): VegetationTextures {
     },
   })
 
+  // --- leaf: 広葉樹の単葉（alphaTest 切り抜き、ほぼ白基調） ---
+  const leafTex = createLeafTexture(seed + 113)
+
   return {
     bark: barkSet,
     foliage: foliageSet,
+    leaf: leafTex,
     dispose() {
       barkSet.dispose()
       foliageSet.dispose()
+      leafTex.dispose()
     },
   }
 }

@@ -1,7 +1,8 @@
 /**
  * 植生: スギヒーロー＋高密度の森＋広葉樹＋竹林＋芦/葦＋芝生(2テンダ)＋イネ
  *
- * - 木はすべてプロシージャルテクスチャを当てる（幹=バーク、樹冠=斑紋）。
+ * - 木はすべてプロシージャルテクスチャを当てる（幹=バーク、樹冠=斑紋、
+ *   広葉樹 near=葉テクスチャの葉カード alphaTest）。
  *   ヒーロー スギの樹冠は歩行スライン距離で LOD 分割（near/far）。
  * - 高密度の森（縁の山塊＋hill、約6.4万本 ≈ スギ100倍）は 100m チャンク
  *   ＋チャンク中心距離で 2 段 LOD: ≤240m=簡易スギ(36三角形)、
@@ -27,6 +28,7 @@ import { applyWind, createWindUniforms, type WindShape, type WindUniforms } from
 import {
   buildBambooGeometry,
   buildBroadleafCrownGeometry,
+  buildBroadleafLeafCardsGeometry,
   buildBroadleafTrunkGeometry,
   buildCedarConeGeometry,
   buildCedarCrownGeometry,
@@ -59,7 +61,7 @@ interface MeshPartSpec {
   doubleSided: boolean
   castShadow: boolean
   /** プロシージャルテクスチャの割り当て（未指定 = 頂点カラーのみ） */
-  texture?: 'bark' | 'foliage'
+  texture?: 'bark' | 'foliage' | 'leaf'
   /** 風のたわみに重ねる高周数の葉房 flutter（葉のざわめき。amp はメートル） */
   flutter?: { amp: number; speed: number }
 }
@@ -73,6 +75,8 @@ interface SpeciesSpec {
   lod?: {
     nearDist: number
     near: MeshPartSpec
+    /** near 配置で追加描画するメッシュ（広葉樹の葉カード等） */
+    nearExtra?: readonly MeshPartSpec[]
     far: MeshPartSpec
   }
 }
@@ -152,6 +156,20 @@ const SPECIES: readonly SpeciesSpec[] = [
         castShadow: true,
         texture: 'foliage',
       },
+      nearExtra: [
+        {
+          name: 'broadleaf-leaves-near',
+          buildGeometry: buildBroadleafLeafCardsGeometry,
+          wind: BROADLEAF_WIND,
+          // flutter は crown-near と同一パラメタ（たわみが一致し葉房から
+          // カードが乖離しない）
+          flutter: { amp: 0.03, speed: 2.6 },
+          flatShading: false,
+          doubleSided: true,
+          castShadow: true,
+          texture: 'leaf',
+        },
+      ],
       far: {
         name: 'broadleaf-crown-far',
         buildGeometry: () => buildBroadleafCrownGeometry('far'),
@@ -386,6 +404,11 @@ function createPartResources(
     material.normalScale = new THREE.Vector2(0.85, 0.85)
   } else if (part.texture === 'foliage') {
     material.map = textures.foliage.map
+  } else if (part.texture === 'leaf') {
+    // 葉カード: 単葉テクスチャの alpha 切り抜き（transparent なし + alphaTest）
+    material.map = textures.leaf
+    material.alphaTest = 0.45
+    material.roughness = 0.85
   }
   applyWind(material, wind, part.wind, `xrift-wind-${part.name}`)
   if (part.flutter) {
@@ -561,7 +584,14 @@ export function Vegetation() {
           if (spineDistance(p.x, p.z) <= spec.lod.nearDist) near.push(p)
           else far.push(p)
         }
-        if (near.length > 0) heroMeshes.push(buildPartMesh(near, spec.lod.near, wind, textures))
+        if (near.length > 0) {
+          heroMeshes.push(buildPartMesh(near, spec.lod.near, wind, textures))
+          if (spec.lod.nearExtra) {
+            for (const np of spec.lod.nearExtra) {
+              heroMeshes.push(buildPartMesh(near, np, wind, textures))
+            }
+          }
+        }
         if (far.length > 0) heroMeshes.push(buildPartMesh(far, spec.lod.far, wind, textures))
       }
     }

@@ -597,10 +597,12 @@ export function buildBroadleafTrunkGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * 広葉樹の樹冠: ノイズ変位イコサヘドロン葉房＋葉リボンカード
- * （foliage＋頂点カラー、UV 付き）。'near' は本枝先・细小枝先の
- * 全アンカーに葉房＋縁の葉カード、'far' は本枝先＋頂のみの低詳細。
- * 葉房アンカーは幹の枝先（broadleafMainTips/broadleafTwigTips）と一致。
+ * 広葉樹の樹冠（葉房のみ）: ノイズ変位イコサヘドロン葉房
+ * （foliage＋頂点カラー、UV 付き）。'near' は本枝先・细小枝先の全
+ * アンカーに葉房、'far' は本枝先＋頂のみの低詳細。葉カード（葉テクス
+ * スチャの alphaTest メッシュ）は buildBroadleafLeafCardsGeometry が
+ * 担う。葉房アンカーは幹の枝先（broadleafMainTips/broadleafTwigTips）
+ * と一致。
  */
 export function buildBroadleafCrownGeometry(detail: 'near' | 'far'): THREE.BufferGeometry {
   const rand = mulberry32(WORLD.seed * 977 + 29)
@@ -665,24 +667,8 @@ export function buildBroadleafCrownGeometry(detail: 'near' | 'far'): THREE.Buffe
       const p = twigs[i]
       cluster(p.x, p.y, p.z, 0.045 + rand() * 0.03, WORLD.seed + 191 + i * 7, 0)
     }
-    // 縁の葉リボンカード（輪郭を破綻させない微小な羽）
-    const cardBase = new THREE.Color(PALETTE.broadleaf).lerp(fieldCrop, 0.3)
-    const cardTip = new THREE.Color(PALETTE.broadleaf).lerp(fieldCrop, 0.72)
-    for (let c = 0; c < 16; c++) {
-      const src = twigs[c % twigs.length]
-      const yaw = rand() * Math.PI * 2
-      const card = bladeGeometry(0.05 + rand() * 0.02, 0.07 + rand() * 0.03, 0.35, {
-        segments: 2,
-        curve: 0.3,
-      })
-      parts.push({
-        geometry: card,
-        matrix: bladeMatrix(yaw, -0.9 - rand() * 0.5, src.x, src.y, src.z),
-        faceJitter: 0.1,
-        color: PALETTE.broadleaf,
-        gradient: { base: cardBase, tip: cardTip, exponent: 1.1 },
-      })
-    }
+    // 葉リボンカードは buildBroadleafLeafCardsGeometry へ移動
+    // （葉テクスチャ alphaTest の別パーツとして Vegetation が描画）
   }
 
   // 中間フィラー（輪郭を破綻させる小房）
@@ -698,6 +684,102 @@ export function buildBroadleafCrownGeometry(detail: 'near' | 'far'): THREE.Buffe
       WORLD.seed + 300 + f * 7,
       0,
     )
+  }
+  return mergeColoredParts(parts, rand)
+}
+
+/**
+ * 広葉樹の葉カード（near LOD 専用）: 葉テクスチャ（alphaTest 切り抜き）
+ * の葉型カード 約700枚。细小枝先・本枝先・樹冠頂をアンカーに放射状
+ * ファンを組ませ、枝沿いに疎な葉を足す。カードごとに頂点カラーで
+ * 個別ティント（明緑／黄化／葉面裏の暗色）。UV は葉全体を覆う
+ * （bladeGeometry の PlaneGeometry 0〜1、v=1 が葉先）。
+ */
+export function buildBroadleafLeafCardsGeometry(): THREE.BufferGeometry {
+  const rand = mulberry32(WORLD.seed * 977 + 191)
+  const parts: PartSpec[] = []
+  const broad = new THREE.Color(PALETTE.broadleaf)
+  const fieldCrop = new THREE.Color(PALETTE.fieldCrop)
+  const forestFloor = new THREE.Color(PALETTE.forestFloor)
+  const specs = broadleafBranchSpecs()
+  const c = new THREE.Color()
+
+  const addCard = (
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    tilt: number,
+    w: number,
+    h: number,
+  ): void => {
+    const roll = rand()
+    c.copy(broad)
+    if (roll > 0.86) {
+      c.lerp(fieldCrop, 0.5 + rand() * 0.35) // 黄化した葉
+    } else if (roll < 0.22) {
+      c.lerp(forestFloor, 0.2 + rand() * 0.3) // 葉面裏／影側
+    } else {
+      c.lerp(fieldCrop, rand() * 0.3)
+    }
+    c.multiplyScalar(0.85 + rand() * 0.35)
+    const card = bladeGeometry(w, h, 0.97, { segments: 2, curve: 0.3 })
+    parts.push({
+      geometry: card,
+      matrix: bladeMatrix(yaw, tilt, x, y, z),
+      color: c.clone(),
+      faceJitter: 0.12,
+    })
+  }
+
+  /** アンカー周囲の放射状ファン（yaw 全方向・外側へたれ・位置を微小にずらす） */
+  const fan = (
+    px: number,
+    py: number,
+    pz: number,
+    count: number,
+    wMin: number,
+    wMax: number,
+    tiltSpread: number,
+  ): void => {
+    const yaw0 = rand() * Math.PI * 2
+    for (let i = 0; i < count; i++) {
+      const yaw = yaw0 + (i / count) * Math.PI * 2 + (rand() - 0.5) * 1.1
+      const tilt = -0.55 - rand() * tiltSpread
+      const w = wMin + rand() * (wMax - wMin)
+      const h = w * (1.4 + rand() * 0.4)
+      addCard(
+        px + (rand() - 0.5) * 0.035,
+        py + (rand() - 0.5) * 0.03,
+        pz + (rand() - 0.5) * 0.035,
+        yaw,
+        tilt,
+        w,
+        h,
+      )
+    }
+  }
+
+  // 细小枝先（葉カードの本体）
+  for (const p of broadleafTwigTips()) {
+    fan(p.x, p.y, p.z, 7 + Math.floor(rand() * 5), 0.022, 0.034, 0.9)
+  }
+  // 本枝先（大きい葉房）
+  for (const p of broadleafMainTips()) {
+    fan(p.x, p.y, p.z, 5 + Math.floor(rand() * 4), 0.028, 0.042, 1.0)
+  }
+  // 樹冠のてっぺん
+  fan(0.01, 0.78, -0.01, 8, 0.03, 0.044, 1.1)
+  // 枝に沿った疎な葉（隙間埋め。幹の湾曲偏移は頂点置換と同一式）
+  const dir = new THREE.Vector3()
+  for (let i = 0; i < 48; i++) {
+    const b = specs[Math.floor(rand() * specs.length)]
+    branchDirection(b, dir)
+    const attach = b.len * (0.45 + rand() * 0.5)
+    const bx = 0.016 * Math.sin((b.yBase / 0.6) * Math.PI * 0.9) + dir.x * attach
+    const bz = 0.008 * Math.sin((b.yBase / 0.6) * Math.PI * 0.55) + dir.z * attach
+    const by = b.yBase + dir.y * attach
+    fan(bx, by, bz, 2 + Math.floor(rand() * 2), 0.02, 0.03, 0.8)
   }
   return mergeColoredParts(parts, rand)
 }

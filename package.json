@@ -1,7 +1,7 @@
 {
   "name": "@xrift/concrete-world",
   "version": "0.1.0",
-  "description": "川・田んぼ・集落・杉の森が広がる、日本の田舎を再現した1km平方のWebXRワールド",
+  "description": "川・田んぼ・集落・杉の森が広がる、田舎を再現した1km平方のWebXRワールド",
   "type": "module",
   "main": "./dist/remoteEntry.js",
   "module": "./dist/remoteEntry.js",

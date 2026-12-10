@@ -4,7 +4,8 @@
  * - 木はすべてプロシージャルテクスチャを当てる（幹=バーク、樹冠=斑紋、
  *   広葉樹 near=葉テクスチャの葉カード alphaTest、スギ near=針葉テクスチャ
  *   の針葉カード alphaTest、竹=縦繊維テクスチャ）。ヒーロー スギの樹冠は
- *   歩行スライン距離で LOD 分割（near/far）。
+ *   歩行スライン距離で LOD 分割（near/far）＋ 100m 空間チャンク分割で
+ *   frustum culling を有効化（チャンク外は描画スキップ）。
  * - 高密度の森（縁の山塊＋hill、約6.4万本 ≈ スギ100倍）は 50m チャンク
  *   ＋チャンク中心距離で 3 段 LOD: ≤140m=針葉カード約640枚＋バーク幹、
  *   140〜240m=簡易スギ(36三角形)、>240m=コーン(7三角形)。チャンクご
@@ -18,8 +19,9 @@
  *   instanceMatrix/instanceColor を所有。
  * - 木 collider: 広葉樹・ヒーロー スギは CylinderCollider、森は歩行
  *   スライン ≤160m の六角柱を 1 つの trimesh にマージ（≤1.5万本）。
- * - 風: 共有 wind ユニフォーム。ヒーローは aPhase 属性、チャンク
- *   mesh は空間位相（mvPosition 由来）でばらつかせる。
+ * - 風: 共有 wind ユニフォーム。ヒーロー（広葉樹・スギ）とチャンク
+ *   mesh は空間位相（mvPosition 由来）で、竹・芦・葦・イネは aPhase
+ *   属性でばらつかせる。
  */
 import { useFrame } from '@react-three/fiber'
 import { CylinderCollider, RigidBody, TrimeshCollider } from '@react-three/rapier'
@@ -559,9 +561,9 @@ function buildPartMesh(
   const { geo: geometry, mat: material } = createPartResources(part, wind, textures)
   const mesh = new THREE.InstancedMesh(geometry, material, placements.length)
   fillInstances(mesh, placements)
-  // 風シェーダが参照するインスタンスごとの位相属性（ヒーロー木のみ。
-  // チャンク mesh は共有 geometry のため aPhase を持たず、空間位相で
-  // ばらつかせる）
+  // 風シェーダが参照するインスタンスごとの位相属性（竹・芦・葦・イネのみ。
+  // ヒーローとチャンク mesh は共有 geometry のため aPhase を持たず、
+  // 空間位相でばらつかせる）
   const phase = new Float32Array(placements.length)
   for (let i = 0; i < placements.length; i++) phase[i] = placements[i].phase
   geometry.setAttribute('aPhase', new THREE.InstancedBufferAttribute(phase, 1))
@@ -643,6 +645,11 @@ function buildChunkField(
   return { meshes, chunks }
 }
 
+/** ヒーロー木（広葉樹・スギ）の空間チャンクサイズ（m）。
+ *  チャンク毎の InstancedMesh＋boundingSphere で frustum culling を
+ *  有効化し、視界外のチャンクを描画しない（LOD 帯分割は従来どおり）。 */
+const HERO_CHUNK_SIZE = 100
+
 export function Vegetation() {
   const wind = useMemo(createWindUniforms, [])
   const textures = useMemo(createVegetationTextures, [])
@@ -650,6 +657,8 @@ export function Vegetation() {
 
   const built = useMemo(() => {
     const heroMeshes: THREE.InstancedMesh[] = []
+    const heroChunkRes: PartResources[] = []
+    const heroChunkMeshes: THREE.InstancedMesh[] = []
     let broadleafPlacements: Placement[] = []
     let cedarPlacements: Placement[] = []
     for (const spec of SPECIES) {
@@ -657,31 +666,47 @@ export function Vegetation() {
       if (spec.name === 'broadleaf') broadleafPlacements = placements
       if (spec.name === 'cedar') cedarPlacements = placements
       if (placements.length === 0) continue
-      for (const part of spec.parts) {
-        heroMeshes.push(buildPartMesh(placements, part, wind, textures))
-      }
       if (spec.lod) {
-        const near: Placement[] = []
-        const far: Placement[] = []
+        // ヒーローは空間チャンク分割し、チャンク毎の boundingSphere で
+        // frustum culling を有効化する（従来はワールド全体散布のため
+        // frustumCulled=false で常に全本描画だった）。LOD 帯分割
+        // （歩行スライン距離）は変更なし。共有 geometry に aPhase を
+        // 持たせないため風は空間位相にフォールバック（芝生・森と同一）。
+        const lod = spec.lod
+        const nearSet = new Set<Placement>()
+        let hasFar = false
         for (const p of placements) {
-          if (spineDistance(p.x, p.z) <= spec.lod.nearDist) near.push(p)
-          else far.push(p)
+          if (spineDistance(p.x, p.z) <= lod.nearDist) nearSet.add(p)
+          else hasFar = true
         }
-        if (near.length > 0) {
-          heroMeshes.push(buildPartMesh(near, spec.lod.near, wind, textures))
-          if (spec.lod.nearExtra) {
-            for (const np of spec.lod.nearExtra) {
-              heroMeshes.push(buildPartMesh(near, np, wind, textures))
-            }
-          }
+        const isNear = (p: Placement) => nearSet.has(p)
+        const isFar = (p: Placement) => !nearSet.has(p)
+        const groups: FieldGroupSpec[] = []
+        const addGroup = (part: MeshPartSpec, filter?: (p: Placement) => boolean) => {
+          const res = createPartResources(part, wind, textures)
+          heroChunkRes.push(res)
+          groups.push({
+            name: part.name,
+            res,
+            castShadow: part.castShadow,
+            receiveShadow: true,
+            range: [0, Infinity],
+            filter,
+          })
         }
-        if (far.length > 0) {
-          heroMeshes.push(buildPartMesh(far, spec.lod.far, wind, textures))
-          if (spec.lod.farExtra) {
-            for (const fp of spec.lod.farExtra) {
-              heroMeshes.push(buildPartMesh(far, fp, wind, textures))
-            }
-          }
+        for (const part of spec.parts) addGroup(part)
+        if (nearSet.size > 0) {
+          addGroup(lod.near, isNear)
+          for (const np of lod.nearExtra ?? []) addGroup(np, isNear)
+        }
+        if (hasFar) {
+          addGroup(lod.far, isFar)
+          for (const fp of lod.farExtra ?? []) addGroup(fp, isFar)
+        }
+        heroChunkMeshes.push(...buildChunkField(placements, groups, HERO_CHUNK_SIZE).meshes)
+      } else {
+        for (const part of spec.parts) {
+          heroMeshes.push(buildPartMesh(placements, part, wind, textures))
         }
       }
     }
@@ -760,11 +785,17 @@ export function Vegetation() {
 
     return {
       heroMeshes,
-      chunkMeshes: [...grassA.meshes, ...grassB.meshes, ...forestField.meshes],
+      chunkMeshes: [
+        ...heroChunkMeshes,
+        ...grassA.meshes,
+        ...grassB.meshes,
+        ...forestField.meshes,
+      ],
       chunks: [...grassA.chunks, ...grassB.chunks, ...forestField.chunks],
       colliders: buildTreeColliders(broadleafPlacements, cedarPlacements),
       forestTrimesh: buildForestTrimesh(forest),
       shared: [
+        ...heroChunkRes,
         grassRes,
         forestCardRes,
         forestCardTrunkRes,

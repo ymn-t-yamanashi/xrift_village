@@ -4,11 +4,17 @@
  * 担当範囲:
  * - ライト: hemisphereLight（空=SKY.horizon / 地=PALETTE.lowlandGrass / 0.5）
  *   + directionalLight 太陽（SUN.color / SUN.intensity、物理ライト基準・ACESFilmic 想定）
- * - 影: gl.shadowMap = PCFSoftShadowMap、orthographic ±90m / 2048 / near1 far600、
- *   light と light.target をカメラに追従（target は scene に追加）
+ * - 影: 品質ティア依存（QUALITY.shadowMapSize / shadowHalf / shadowType）、
+ *   gl.shadowMap.autoUpdate=false + カメラ移動しきい値（shadowThrottleWorldCm）
+ *   のみ needsUpdate、マウント直後に 1 回更新。orthographic near1 far600、
+ *   light と light.target をカメラに追従（target は scene に追加）。
+ *   low の terrainShadowCaster（地形を caster から外す）は Terrain.tsx 側が
+ *   l0Mesh.castShadow の live 切替で消費済み（ここでは二重実装しない）。
  * - 霧: scene.fog = FogExp2(SKY.horizon 近似, SKY.fogDensity)（遠景の山が霞む程度）
- * - 空中粒子: ~1200 Points / 1 ドローコール、カメラ相対 120m box ラップ（GPU のみ）
- * - 鳥: 8 羽の低ポリシルエット、南東の縁の山上方を群れ旋回（8 ドローコール）
+ * - 空中粒子: QUALITY.particleCount 個の Points / 1 ドローコール、カメラ相対
+ *   120m box ラップ（GPU のみ）
+ * - 鳥: 8 羽の低ポリシルエット、南東の縁の山上方を群れ旋回（8 ドローコール）。
+ *   camera 距離 > QUALITY.birdCullRange で group 非表示 + アニメ停止
  * - 足元の土埃: 土の地面（道路・集落）を歩いたときに舞う Points（./FootDust、
  *   1 ドローコール）
  * - post-process なし（VR performance 優先）
@@ -27,6 +33,7 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { useBeforePhysicsStep } from '@react-three/rapier'
 import * as THREE from 'three'
 import { PALETTE, SKY, SUN, WORLD } from '../constants'
+import { onQualityTierChange, QUALITY } from '../quality'
 import { createAirParticleAssets, mulberry32 } from '../shaders/atmosphere'
 import { FootDust } from './FootDust'
 
@@ -50,10 +57,8 @@ const SUN_DIR = new THREE.Vector3(SUN.dir[0], SUN.dir[1], SUN.dir[2]).normalize(
 
 /** ライトをカメラから離す距離（影カメラの near/far 設計に合わせる） */
 const LIGHT_DIST = 250
-const SHADOW_HALF = 90
 const SHADOW_NEAR = 1
 const SHADOW_FAR = 600
-const SHADOW_MAP_SIZE = 2048
 const HEMISPHERE_INTENSITY = 0.5
 
 /** カメラのワールド座標（XR 表示中は XR camera を使う） */
@@ -77,18 +82,63 @@ function SunLight() {
   const scene = useThree((s) => s.scene)
   const lightRef = useRef<THREE.DirectionalLight>(null)
   const target = useMemo(() => new THREE.Object3D(), [])
+  /** 前回の影更新時のライト位置（world m）。半テクセル閾値の比較に使う */
+  const lastShadowPos = useMemo(() => new THREE.Vector3(), [])
+  const shadowPosInit = useRef(false)
 
-  // shadowMap 設定（アンマウントで復元）
+  // shadowMap 設定（autoUpdate=false + マニュアル更新、アンマウントで復元）
   useEffect(() => {
     const prevEnabled = gl.shadowMap.enabled
     const prevType = gl.shadowMap.type
+    const prevAutoUpdate = gl.shadowMap.autoUpdate
     gl.shadowMap.enabled = true
-    gl.shadowMap.type = THREE.PCFSoftShadowMap
+    gl.shadowMap.autoUpdate = false
+    gl.shadowMap.type =
+      QUALITY.shadowType === 'PCFSoft' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
+    // マウント直後に 1 回だけ影を焼く（initial shadow）
+    gl.shadowMap.needsUpdate = true
     return () => {
       gl.shadowMap.enabled = prevEnabled
       gl.shadowMap.type = prevType
+      gl.shadowMap.autoUpdate = prevAutoUpdate
     }
   }, [gl])
+
+  // 品質ティア降格（live）: 影カメラ範囲 shadowHalf と影種別の更新。
+  // メンバーシップ変化フックについて: 距離帯切替（terrain ≥180m / grass ≥160m /
+  // infra ≥300m）はいずれも影フルスタム ±90m の外側で、インフルーメンシップの
+  // caster はティア切替で変化しない。ベジテーション側の impostor 入距離
+  // （42〜90m）はフルスタム内にあり、その membership 変化時の needsUpdate は
+  // 植生 stream 側の責任。ここはカメラ移動スロットル + マウント時更新で十分。
+  useEffect(() => {
+    return onQualityTierChange(() => {
+      const light = lightRef.current
+      if (light) {
+        const cam = light.shadow.camera
+        const half = QUALITY.shadowHalf
+        cam.left = -half
+        cam.right = half
+        cam.top = half
+        cam.bottom = -half
+        cam.updateProjectionMatrix()
+      }
+      const wantType =
+        QUALITY.shadowType === 'PCFSoft' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
+      if (gl.shadowMap.type !== wantType) {
+        gl.shadowMap.type = wantType
+        // 影種別変更はシェーダの再コンパイルを招くため 1 回だけ needsUpdate
+        scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+            for (const m of mats) {
+              if (m) m.needsUpdate = true
+            }
+          }
+        })
+      }
+      gl.shadowMap.needsUpdate = true
+    })
+  }, [gl, scene])
 
   // light.target を scene に追加（行列更新は scene graph に載せる）
   useEffect(() => {
@@ -98,13 +148,25 @@ function SunLight() {
     }
   }, [scene, target])
 
-  // ライトと target をカメラに追従（影のrangeはカメラ周辺 ±90m をカバー）
+  // ライトと target をカメラに追従（影の range はカメラ周辺 ±QUALITY.shadowHalf m）
+  // 影マップは autoUpdate=false のため、カメラが shadowThrottleWorldCm
+  // （半テクセル相当の world cm）動くときだけ needsUpdate を立てる。
   useFrame((state) => {
     const light = lightRef.current
     if (!light) return
     cameraWorldPosition(gl, state.camera, light.position).addScaledVector(SUN_DIR, LIGHT_DIST)
     cameraWorldPosition(gl, state.camera, target.position)
     target.updateMatrixWorld()
+    if (!shadowPosInit.current) {
+      shadowPosInit.current = true
+      lastShadowPos.copy(light.position)
+    } else if (
+      light.position.distanceTo(lastShadowPos) * 100 >=
+      QUALITY.shadowThrottleWorldCm
+    ) {
+      gl.shadowMap.needsUpdate = true
+      lastShadowPos.copy(light.position)
+    }
   })
 
   return (
@@ -120,12 +182,12 @@ function SunLight() {
         color={SUN.color}
         intensity={SUN.intensity}
         castShadow
-        shadow-mapSize-width={SHADOW_MAP_SIZE}
-        shadow-mapSize-height={SHADOW_MAP_SIZE}
-        shadow-camera-left={-SHADOW_HALF}
-        shadow-camera-right={SHADOW_HALF}
-        shadow-camera-top={SHADOW_HALF}
-        shadow-camera-bottom={-SHADOW_HALF}
+        shadow-mapSize-width={QUALITY.shadowMapSize}
+        shadow-mapSize-height={QUALITY.shadowMapSize}
+        shadow-camera-left={-QUALITY.shadowHalf}
+        shadow-camera-right={QUALITY.shadowHalf}
+        shadow-camera-top={QUALITY.shadowHalf}
+        shadow-camera-bottom={-QUALITY.shadowHalf}
         shadow-camera-near={SHADOW_NEAR}
         shadow-camera-far={SHADOW_FAR}
         shadow-bias={-0.0002}
@@ -266,8 +328,12 @@ function buildBirdTemplate(): THREE.BufferGeometry {
 }
 
 function BirdFlock() {
+  const gl = useThree((s) => s.gl)
+  const groupRef = useRef<THREE.Group>(null)
   const meshRefs = useRef<Array<THREE.Mesh | null>>([])
   const dummy = useMemo(() => new THREE.Object3D(), [])
+  /** カメラ距離判定用の Scratch ベクトル */
+  const camPos = useMemo(() => new THREE.Vector3(), [])
 
   const { rigs, material, template } = useMemo(() => {
     const rand = mulberry32(WORLD.seed + 777)
@@ -313,8 +379,18 @@ function BirdFlock() {
     }
   }, [rigs, material, template])
 
-  // CPU animation: ~8 オブジェクトの旋回 + 翼頂点の flap 変形のみ
+  // CPU animation: ~8 オブジェクトの旋回 + 翼頂点の flap 変形のみ。
+  // camera → 群れ旋回中心の距離が QUALITY.birdCullRange を超えたら
+  // group ごと非表示にしてアニメも止める（live 判定）。
   useFrame((state) => {
+    const group = groupRef.current
+    if (!group) return
+    cameraWorldPosition(gl, state.camera, camPos)
+    const dx = camPos.x - FLOCK_CENTER_X
+    const dz = camPos.z - FLOCK_CENTER_Z
+    const visible = Math.hypot(dx, dz) <= QUALITY.birdCullRange
+    if (group.visible !== visible) group.visible = visible
+    if (!visible) return
     const t = state.clock.elapsedTime
     for (let i = 0; i < rigs.length; i++) {
       const mesh = meshRefs.current[i]
@@ -364,7 +440,7 @@ function BirdFlock() {
   })
 
   return (
-    <group>
+    <group ref={groupRef}>
       {rigs.map((rig, i) => (
         <mesh
           key={i}

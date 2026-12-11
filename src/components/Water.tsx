@@ -9,13 +9,17 @@
  *   y=plot.waterY。全 plot を 1 つの Geometry にマージ。
  * - 共有カスタム ShaderMaterial を 2 インスタンス（川=流れる、田=静か）。
  *   uniforms.uTime は useFrame 1回で更新。
+ * - 第2 normal 層の距離ゲーティング（plan W3）: camera 距離が
+ *   QUALITY.waterDetailRange（live）超でスキップ、0.8× まで近付くと復元
+ *   （ヒステリシス）。QUALITY.waterNormalLayers < 2（low）なら常にスキップ。
  * - 物理なし・影なし。アンマウントで geometry/material を dispose。
  */
 
-import { useEffect, useMemo } from 'react'
-import { useFrame } from '@react-three/fiber'
+import { useEffect, useMemo, useRef } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { PALETTE, RIVER } from '../constants'
+import { QUALITY } from '../quality'
 import { getRiverCenterX, getRiverWaterLevel, PADDY_PLOTS } from '../terrain/heightfield'
 import { createWaterMaterial } from '../shaders/water'
 
@@ -27,6 +31,41 @@ const RIVER_Z_MIN = -500
 const RIVER_Z_MAX = 500
 /** 田んぼの縁インセット（m） */
 const PADDY_INSET = 1.2
+
+/** カメラのワールド座標（XR 表示中は XR camera を使う） */
+function cameraWorldPosition(
+  gl: THREE.WebGLRenderer,
+  fallbackCamera: THREE.Camera,
+  out: THREE.Vector3,
+): THREE.Vector3 {
+  if (gl.xr.isPresenting) {
+    const xrCamera = gl.xr.getCamera()
+    xrCamera.updateMatrixWorld()
+    return out.setFromMatrixPosition(xrCamera.matrixWorld)
+  }
+  return out.setFromMatrixPosition(fallbackCamera.matrixWorld)
+}
+
+/** 川の中心線サンプル（モジュールロード時 1 回・距離判定に使用） */
+const RIVER_CENTER_SAMPLES: ReadonlyArray<readonly [number, number]> = (() => {
+  const pts: Array<[number, number]> = []
+  for (let z = RIVER_Z_MIN; z <= RIVER_Z_MAX; z += RIVER_STEP) {
+    pts.push([getRiverCenterX(z), z])
+  }
+  return pts
+})()
+
+/** 田んぼ群のcentroid（距離判定のアンカー） */
+const PADDY_CENTROID: readonly [number, number] = (() => {
+  let sx = 0
+  let sz = 0
+  for (const plot of PADDY_PLOTS) {
+    sx += (plot.x0 + plot.x1) / 2
+    sz += (plot.z0 + plot.z1) / 2
+  }
+  const n = Math.max(1, PADDY_PLOTS.length)
+  return [sx / n, sz / n]
+})()
 
 /**
  * 川のリボン geometry（単一 BufferGeometry = 1 ドローコール）。
@@ -104,6 +143,7 @@ function buildPaddyGeometry(): THREE.BufferGeometry {
 }
 
 export function Water() {
+  const gl = useThree((s) => s.gl)
   const riverGeometry = useMemo(() => buildRiverGeometry(), [])
   const paddyGeometry = useMemo(() => buildPaddyGeometry(), [])
 
@@ -137,11 +177,47 @@ export function Water() {
     [],
   )
 
-  // uniforms.uTime を useFrame 1回で両インスタンスへ更新
+  const camPos = useMemo(() => new THREE.Vector3(), [])
+  const riverDetailOn = useRef(true)
+  const paddyDetailOn = useRef(true)
+
+  // uniforms.uTime を useFrame 1回で両インスタンスへ更新。
+  // 併せて第2 normal 層の距離ゲーティング（ヒステリシス: off >range /
+  // on ≤range×0.8）を material ごとに評価する。
   useFrame((state) => {
     const t = state.clock.elapsedTime
     riverMaterial.uniforms.uTime.value = t
     paddyMaterial.uniforms.uTime.value = t
+
+    cameraWorldPosition(gl, state.camera, camPos)
+    const range = QUALITY.waterDetailRange
+    const restore = range * 0.8
+    const layersOn = QUALITY.waterNormalLayers >= 2
+
+    let riverDistSq = Number.POSITIVE_INFINITY
+    for (const [rx, rz] of RIVER_CENTER_SAMPLES) {
+      const dx = camPos.x - rx
+      const dz = camPos.z - rz
+      const d = dx * dx + dz * dz
+      if (d < riverDistSq) riverDistSq = d
+    }
+    const riverDist = Math.sqrt(riverDistSq)
+    if (riverDetailOn.current) {
+      if (riverDist > range) riverDetailOn.current = false
+    } else if (riverDist <= restore) {
+      riverDetailOn.current = true
+    }
+    riverMaterial.uniforms.uLayer2.value = layersOn && riverDetailOn.current ? 1 : 0
+
+    const pdx = camPos.x - PADDY_CENTROID[0]
+    const pdz = camPos.z - PADDY_CENTROID[1]
+    const paddyDist = Math.hypot(pdx, pdz)
+    if (paddyDetailOn.current) {
+      if (paddyDist > range) paddyDetailOn.current = false
+    } else if (paddyDist <= restore) {
+      paddyDetailOn.current = true
+    }
+    paddyMaterial.uniforms.uLayer2.value = layersOn && paddyDetailOn.current ? 1 : 0
   })
 
   // アンマウント時に geometry / material を dispose

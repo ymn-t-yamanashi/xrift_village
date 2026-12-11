@@ -7,7 +7,8 @@
  *
  * - bark: スギの赤茶系樹皮。u 方向高周波 × v 方向低周波のセルノイズで
  *   縦方向の繊維ストライプ＋はがれ plate ＋亀裂を表現する。
- * - foliage: 樹冠の斑紋。頂点カラーに掛けるほぼ白〜黄緑のモットル
+ * - foliage: 樹冠の斑紋（albedo のみ・Q4: 未使用 normal/roughness の
+ *   生成廃止）。頂点カラーに掛けるほぼ白〜黄緑のモットル
  *   （平均輝度高め）で、遠景でも色調が崩れない。
  * - leaf: 広葉樹の単葉（卵形＋鋸歯＋羽状脈＋葉柄）。Canvas 2D のパス
  *   描画で葉の外側を透明にし、alphaTest マテリアルで切り抜く（near LOD
@@ -19,12 +20,18 @@
  *   頂点カラー側）、シームレス（vnoise の独立周期）。
  *
  * 生成はコンポーネント側の useMemo で 1 回だけ行い、アンマウント時は
- * dispose() を呼ぶこと（サイズ 256、ミップマップは自動）。
+ * dispose() を呼ぶこと（サイズは QUALITY.texScale で階層: low=0.5、
+ * ミップマップは自動）。
  */
 import * as THREE from 'three'
 import { PALETTE, WORLD } from '../../constants'
+import { QUALITY } from '../../quality'
 import { hash2D, mulberry32 } from '../../terrain/noise'
-import { makeTextureSet, type TextureSet } from '../../utils/textures'
+import {
+  createNoiseField,
+  makeTextureSet,
+  type TextureSet,
+} from '../../utils/textures'
 
 const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10)
 const wrapInt = (i: number, p: number) => ((i % p) + p) % p
@@ -76,8 +83,7 @@ const sstep = (a: number, b: number, x: number): number => {
  * ほぼ白〜黄緑の基調（頂点カラーで葉ごとの色調を変える）。
  * Canvas 上端＝葉先（CanvasTexture flipY 既定で v=1 が葉先）。
  */
-function createLeafTexture(seed: number): THREE.CanvasTexture {
-  const size = 512
+function createLeafTexture(seed: number, size: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
@@ -223,7 +229,7 @@ function createLeafTexture(seed: number): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace
   tex.wrapS = THREE.ClampToEdgeWrapping
   tex.wrapT = THREE.ClampToEdgeWrapping
-  tex.anisotropy = 4
+  tex.anisotropy = Math.min(4, QUALITY.aniso)
   return tex
 }
 
@@ -234,8 +240,7 @@ function createLeafTexture(seed: number): THREE.CanvasTexture {
  * ストロール（詳細）。ほぼ白〜黄緑の基調（頂点カラーで葉ごとの色調を
  * 変える）。Canvas 上端＝スプレー先（CanvasTexture flipY 既定で v=1 が先）。
  */
-function createNeedleTexture(seed: number): THREE.CanvasTexture {
-  const size = 512
+function createNeedleTexture(seed: number, size: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
@@ -368,7 +373,7 @@ function createNeedleTexture(seed: number): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace
   tex.wrapS = THREE.ClampToEdgeWrapping
   tex.wrapT = THREE.ClampToEdgeWrapping
-  tex.anisotropy = 4
+  tex.anisotropy = Math.min(4, QUALITY.aniso)
   return tex
 }
 
@@ -376,8 +381,7 @@ function createNeedleTexture(seed: number): THREE.CanvasTexture {
  * 竹の culm・葉テクスチャ: 細い縦繊維＋斑＋乾季の黄化斑。ほぼ白基調
  * （色調は頂点カラーが担う）。vnoise の独立周期で u/v シームレス。
  */
-function createBambooTexture(seed: number): THREE.CanvasTexture {
-  const size = 256
+function createBambooTexture(seed: number, size: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
@@ -417,15 +421,64 @@ function createBambooTexture(seed: number): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping
   tex.wrapT = THREE.RepeatWrapping
   tex.repeat.set(2, 3)
-  tex.anisotropy = 4
+  tex.anisotropy = Math.min(4, QUALITY.aniso)
+  return tex
+}
+
+/**
+ * 樹冠斑紋（albedo のみ・Q4）: 頂点カラーに掛けるほぼ白〜黄緑のモットル。
+ * 旧 makeTextureSet シェードと同一のノイズ場・数式（createNoiseField(seed)、
+ * u/v=(x+0.5)/size サンプリング）で見た目は不変。normal/roughness は
+ * 未使用だったため生成しない（VRAM −0.7MB＋CPU 短縮）。
+ */
+function createFoliageTexture(
+  seed: number,
+  size: number,
+  straw: { r: number; g: number; b: number },
+): THREE.CanvasTexture {
+  const n = createNoiseField(seed)
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('2d context unavailable')
+  const img = ctx.createImageData(size, size)
+  const d = img.data
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5) / size
+      const v = (y + 0.5) / size
+      const m = n.fbm(u, v, 20, 3) // 葉房の斑紋
+      const sp = n.hash(u, v, 64) // 針先の微細 speckle
+      const lum = 0.8 + 0.28 * m + 0.1 * (sp - 0.5)
+      // 古さ: 枯れ色（straw）の混ざり＋全体的に少し暗く
+      const dry = 0.1 + 0.16 * n.fbm(u + 0.41, v + 0.13, 7, 3)
+      let r = lum * 228
+      let g = lum * 242
+      let b = lum * 216
+      r += (straw.r - r) * dry
+      g += (straw.g - g) * dry
+      b += (straw.b - b) * dry
+      const o = (y * size + x) * 4
+      d[o] = r * 0.97
+      d[o + 1] = g * 0.97
+      d[o + 2] = b * 0.97
+      d[o + 3] = 255
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
   return tex
 }
 
 export interface VegetationTextures {
   /** スギ幹: 縦繊維の樹皮 */
   bark: TextureSet
-  /** 樹冠斑紋（頂点カラーに掛ける） */
-  foliage: TextureSet
+  /** 樹冠斑紋（頂点カラーに掛ける・albedo のみ/Q4） */
+  foliage: THREE.CanvasTexture
   /** 広葉樹の葉カード: 単葉テクスチャ（alpha 切り抜き・ほぼ白基調） */
   leaf: THREE.CanvasTexture
   /** スギの針葉カード: 針葉スプレーテクスチャ（alpha 切り抜き・ほぼ白基調） */
@@ -448,7 +501,7 @@ export function createVegetationTextures(): VegetationTextures {
   const strawDry = { r: 172, g: 156, b: 104 }
   const barkC = new THREE.Color()
   const barkSet = makeTextureSet({
-    size: 256,
+    size: Math.round(256 * QUALITY.texScale),
     seed: seed + 71,
     normalStrength: 2.6,
     shade: (u, v) => {
@@ -480,48 +533,32 @@ export function createVegetationTextures(): VegetationTextures {
     tex.repeat.set(2, 4)
   }
 
-  // --- foliage: 樹冠の斑紋（ほぼ白系、頂点カラーを主役に） ---
-  const foliageSet = makeTextureSet({
-    size: 256,
-    seed: seed + 97,
-    normalStrength: 1,
-    shade: (u, v, n) => {
-      const m = n.fbm(u, v, 20, 3) // 葉房の斑紋
-      const sp = n.hash(u, v, 64) // 針先の微細 speckle
-      const lum = 0.8 + 0.28 * m + 0.1 * (sp - 0.5)
-      // 古さ: 枯れ色（straw）の混ざり＋全体的に少し暗く
-      const dry = 0.1 + 0.16 * n.fbm(u + 0.41, v + 0.13, 7, 3)
-      let r = lum * 228
-      let g = lum * 242
-      let b = lum * 216
-      r += (strawDry.r - r) * dry
-      g += (strawDry.g - g) * dry
-      b += (strawDry.b - b) * dry
-      return {
-        color: [r * 0.97, g * 0.97, b * 0.97],
-        rough: 0.92 + 0.06 * sp,
-      }
-    },
-  })
+  // --- foliage: 樹冠の斑紋（albedo のみ・Q4: normal/roughness 生成廃止。
+  //     使用確認は .map のみ。シード/数式は旧 shade と同一で外観不変） ---
+  const foliageTex = createFoliageTexture(
+    seed + 97,
+    Math.round(256 * QUALITY.texScale),
+    strawDry,
+  )
 
   // --- leaf: 広葉樹の単葉（alphaTest 切り抜き、ほぼ白基調） ---
-  const leafTex = createLeafTexture(seed + 113)
+  const leafTex = createLeafTexture(seed + 113, Math.round(512 * QUALITY.texScale))
 
   // --- needle: スギの針葉スプレー（alphaTest 切り抜き、ほぼ白基調） ---
-  const needleTex = createNeedleTexture(seed + 137)
+  const needleTex = createNeedleTexture(seed + 137, Math.round(512 * QUALITY.texScale))
 
   // --- bamboo: 竹の縦繊維（ほぼ白基調、頂点カラーに重ねる） ---
-  const bambooTex = createBambooTexture(seed + 151)
+  const bambooTex = createBambooTexture(seed + 151, Math.round(256 * QUALITY.texScale))
 
   return {
     bark: barkSet,
-    foliage: foliageSet,
+    foliage: foliageTex,
     leaf: leafTex,
     needle: needleTex,
     bamboo: bambooTex,
     dispose() {
       barkSet.dispose()
-      foliageSet.dispose()
+      foliageTex.dispose()
       leafTex.dispose()
       needleTex.dispose()
       bambooTex.dispose()

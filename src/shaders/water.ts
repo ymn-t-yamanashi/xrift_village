@@ -52,6 +52,7 @@ uniform float uShininess;
 uniform float uOpacity;
 uniform float uFadeWidth;
 uniform float uRiverFade;
+uniform float uLayer2;
 
 varying vec3 vWorldPos;
 varying vec2 vUv;
@@ -74,13 +75,18 @@ float vnoise(vec2 p) {
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// 2層スクロールノイズ height field。
+// 2層スクロールノイズ height field。uLayer2=0（遠景 / waterNormalLayers<2）では
+// 第2層の vnoise をスキップし、残った layer1 を振幅正規化して normal 強度を
+// 保つ（ALU 約 -40%・遠景での visual 差は最小）。
 // ドリフトを引くことで、模様は uFlowDir 方向（川は +z = 下流）へ進む。
 float waterHeight(vec2 p) {
   vec2 drift = uFlowDir * (uFlowSpeed * uTime);
   float layer1 = vnoise(p * 0.28 - drift);
-  float layer2 = vnoise(p * 0.95 - drift * 1.9 + vec2(uTime * 0.04, -uTime * 0.02));
-  return layer1 * 0.62 + layer2 * 0.38;
+  if (uLayer2 > 0.5) {
+    float layer2 = vnoise(p * 0.95 - drift * 1.9 + vec2(uTime * 0.04, -uTime * 0.02));
+    return layer1 * 0.62 + layer2 * 0.38;
+  }
+  return layer1 / 0.62;
 }
 
 // 層2次の有限差分で normal を得る（幾何 normal 不使用）
@@ -185,6 +191,8 @@ export function createWaterMaterial(options: WaterMaterialOptions): THREE.Shader
       uOpacity: { value: 0.85 },
       uFadeWidth: { value: options.fadeWidth },
       uRiverFade: { value: options.river ? 1 : 0 },
+      // 第2 normal 層の有効フラグ（0/1）。Water.tsx が距離・ティアで制御
+      uLayer2: { value: 1 },
     },
     transparent: true,
     depthWrite: false,

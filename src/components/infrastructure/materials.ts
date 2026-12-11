@@ -2,17 +2,19 @@
  * インフラ共通マテリアル（PALETTE 基準・プロシージャル、外部テクスチャ禁止）
  *
  * モジュールレベルの共有インスタンス。破棄はInfrastructure.tsx側では行わない。
+ * normalMap は QUALITY.normalMapOn（mount-frozen）でゲーティング（plan W7）。
  */
 
 import * as THREE from 'three'
 import { PALETTE } from '../../constants'
+import { QUALITY } from '../../quality'
 import { createInfraTextures } from './textures'
 
 const TEX = createInfraTextures()
 
 const wire = (mat: THREE.MeshStandardMaterial, set: ReturnType<typeof createInfraTextures>['concrete']): void => {
   mat.map = set.map
-  mat.normalMap = set.normalMap
+  if (QUALITY.normalMapOn) mat.normalMap = set.normalMap
   mat.roughnessMap = set.roughnessMap
 }
 

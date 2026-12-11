@@ -21,6 +21,7 @@ import * as THREE from 'three'
 import { useFrame, useThree } from '@react-three/fiber'
 import { CuboidCollider, RigidBody } from '@react-three/rapier'
 import { PALETTE, SKY, VILLAGE } from '../constants'
+import { QUALITY } from '../quality'
 import { buildVillage } from './village/buildVillage'
 import { createVillageTextures } from './village/textures'
 import { MATERIAL_KEYS, type MatKey } from './village/types'
@@ -99,7 +100,8 @@ export function Village() {
         flatShading: true,
         vertexColors: true,
         map: set.map,
-        normalMap: set.normalMap,
+        // normalMap は品質ティアで off にできる（low）。本体テクスチャは生成されるまま
+        normalMap: QUALITY.normalMapOn ? set.normalMap : undefined,
         roughnessMap: set.roughnessMap,
       })
       mat.normalScale.set(0.9, 0.9)
@@ -151,18 +153,30 @@ export function Village() {
   }, [glassFar, glassFarTex])
 
   const glassMeshRef = useRef<THREE.Mesh>(null)
-  const useTransmissionRef = useRef(true)
-  // ヒステリシス: 集落中心まで ≥140m で単純透明、≤130m で屈折へ戻す
+  // transmission 有効判定（live）。range=0（low）なら常時 glassFar。
+  // high/mid: range=130 → 既存の 130m/140m ヒステリシスを維持。
+  const transmissionOn = QUALITY.transmission && QUALITY.transmissionRange > 0
+  const useTransmissionRef = useRef(transmissionOn)
+  // ヒステリシス: 集落中心まで ≥max(range+10, 140)m で単純透明、≤range m で屈折へ戻す
   useFrame((state) => {
     const mesh = glassMeshRef.current
     if (!mesh) return
+    const range = QUALITY.transmissionRange
+    if (!QUALITY.transmission || range <= 0) {
+      // 無効ティア: 常に単純透明（降格時の live 反映もここを通る）
+      if (useTransmissionRef.current) {
+        useTransmissionRef.current = false
+        mesh.material = glassFar
+      }
+      return
+    }
     const dx = state.camera.position.x - VILLAGE.cx
     const dz = state.camera.position.z - VILLAGE.cz
     const dist = Math.hypot(dx, dz)
-    if (useTransmissionRef.current && dist >= 140) {
+    if (useTransmissionRef.current && dist >= Math.max(range + 10, 140)) {
       useTransmissionRef.current = false
       mesh.material = glassFar
-    } else if (!useTransmissionRef.current && dist <= 130) {
+    } else if (!useTransmissionRef.current && dist <= range) {
       useTransmissionRef.current = true
       mesh.material = materials.glass
     }
@@ -179,7 +193,7 @@ export function Village() {
             key={key}
             ref={isGlass ? glassMeshRef : undefined}
             geometry={geo}
-            material={materials[key]}
+            material={isGlass && !transmissionOn ? glassFar : materials[key]}
             castShadow={!isGlass}
             receiveShadow={!isGlass}
           />

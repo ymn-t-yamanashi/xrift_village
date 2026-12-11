@@ -24,13 +24,29 @@
  *
  * すべてシード付き（WORLD.seed 由来）。Math.random・外部アセット不使用。
  * コンポーネント側の useMemo で 1 回だけ生成し、アンマウント時 dispose()。
+ *
+ * 品質ティア（plan W7/Q3-C）: size は QUALITY.texScale 乗数（low=0.5 → 128²）、
+ * aniso は QUALITY.aniso を全マップに設定（three が GPU max に clamp）。
+ * normalMap のマテリアル載せ外しは Village.tsx 側（QUALITY.normalMapOn）。
  */
 import { WORLD } from '../../constants'
+import { QUALITY } from '../../quality'
 import { hash2D } from '../../terrain/noise'
 import { makeTextureSet, type TextureSet } from '../../utils/textures'
 import type { MatKey } from './types'
 
 const S = WORLD.seed
+/** makeTextureSet の size（mount-frozen: QUALITY.texScale） */
+const TEX_SIZE = Math.max(64, Math.round(256 * QUALITY.texScale))
+
+/** 全マップへ aniso を設定（アップロード時に GPU max へ clamp される） */
+function applyAniso(sets: readonly TextureSet[]): void {
+  for (const set of sets) {
+    set.map.anisotropy = QUALITY.aniso
+    set.normalMap.anisotropy = QUALITY.aniso
+    set.roughnessMap.anisotropy = QUALITY.aniso
+  }
+}
 
 const sstep = (a: number, b: number, x: number): number => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
@@ -70,6 +86,7 @@ const crackMask = (f: number, w: number): number => 1 - sstep(0, w, Math.abs(f -
 export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, TextureSet> {
   // 漆喰壁: 古家（stain・雨 streak・細裂け・はがれ露出・灰化）
   const plaster = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 101,
     normalStrength: 1.2,
     shade: (u, v, n) => {
@@ -120,6 +137,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
 
   // 木（公柱・貫・縁側）: 古木（銀白色风化・縦 streak・木目 check・脏）
   const wood = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 102,
     normalStrength: 1.5,
     shade: (u, v, n) => {
@@ -165,6 +183,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
 
   // -dark 木: 古く黒ずんだ木（灰化 patch + streak + check + 脏）
   const woodDark = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 103,
     normalStrength: 1.5,
     shade: (u, v, n) => {
@@ -203,6 +222,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
 
   // 瓦: 段 + 丸瓦の隆起 + 古瓦（替え瓦の色ズレ・溝の苔・地衣・煤・かけら）
   const tile = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 104,
     normalStrength: 2.4,
     shade: (u, v, n) => {
@@ -255,6 +275,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
 
   // 茅葺: 古茅（苔・藻 + 銀白色风化 + 雨 Dirt + 腐れ patch）
   const thatch = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 105,
     normalStrength: 2.0,
     shade: (u, v, n) => {
@@ -295,6 +316,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
 
   // わら俵: 古わら（灰化 + 脏）
   const straw = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 106,
     normalStrength: 1.6,
     shade: (u, v, n) => {
@@ -325,6 +347,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
 
   // 石: 石垣（継ぎ目の苔 + 地衣 + 濡れた暗 patch）
   const stone = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 107,
     normalStrength: 1.9,
     shade: (u, v, n) => {
@@ -369,6 +392,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
 
   // コンクリート: 老朽化（亀裂 + stain + 苔 + 雨 streak）
   const concrete = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 108,
     normalStrength: 1.2,
     shade: (u, v, n) => {
@@ -407,6 +431,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
 
   // 竹: 古竹（銀白色风化 patch + 全体的に暗く）
   const bamboo = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 109,
     normalStrength: 1.0,
     shade: (u, v, n) => {
@@ -434,5 +459,17 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
     },
   })
 
-  return { stone, wood, woodDark, plaster, tile, thatch, straw, bamboo, concrete }
+  const out: Record<Exclude<MatKey, 'glass'>, TextureSet> = {
+    stone,
+    wood,
+    woodDark,
+    plaster,
+    tile,
+    thatch,
+    straw,
+    bamboo,
+    concrete,
+  }
+  applyAniso(Object.values(out))
+  return out
 }

@@ -3,6 +3,9 @@
  *
  * - 小さなバス停1（集落付近、simple shelter・vertexColors で1ドローコール）
  * - 道路の低地点の carry pipe（culvert、merged で1ドローコール）
+ *
+ * バス停 mesh は name='busStop'（Infrastructure 側で QUALITY.infraBusStopRange
+ * の距離カリングに使用）。culvert は対象外（常時表示・安価）。
  */
 
 import * as THREE from 'three'
@@ -33,6 +36,7 @@ export function createRoadDetails(): THREE.Group {
   roof.translate(x, baseY + 2.5, z + 0.1)
   stopParts.push({ geometry: roof, color: PALETTE.roofTile })
   const busStop = new THREE.Mesh(mergeParts(stopParts), MAT.detail)
+  busStop.name = 'busStop'
   busStop.castShadow = true
   busStop.receiveShadow = true
   group.add(busStop)

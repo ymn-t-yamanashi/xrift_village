@@ -9,8 +9,9 @@
  */
 
 import * as THREE from 'three'
+import { QUALITY } from '../quality'
 
-/** 粒子数（描画は 1 ドローコール） */
+/** 粒子数のフォールバック既定値（実数値は QUALITY.particleCount が供給） */
 export const PARTICLE_COUNT = 1200
 /** カメラ相対のラップ box 一辺（メートル） */
 export const PARTICLE_BOX_SIZE = 120
@@ -138,10 +139,12 @@ export function createAirParticleAssets(
   sunColor: string,
 ): AirParticleAssets {
   const rand = mulberry32(seed)
-  const positions = new Float32Array(PARTICLE_COUNT * 3)
-  const seeds = new Float32Array(PARTICLE_COUNT)
-  const sizes = new Float32Array(PARTICLE_COUNT)
-  for (let i = 0; i < PARTICLE_COUNT; i++) {
+  // 粒子数は品質ティア依存（mount-frozen）
+  const count = Math.max(1, Math.round(QUALITY.particleCount))
+  const positions = new Float32Array(count * 3)
+  const seeds = new Float32Array(count)
+  const sizes = new Float32Array(count)
+  for (let i = 0; i < count; i++) {
     positions[i * 3] = (rand() - 0.5) * PARTICLE_BOX_SIZE
     positions[i * 3 + 1] = (rand() - 0.5) * PARTICLE_BOX_SIZE
     positions[i * 3 + 2] = (rand() - 0.5) * PARTICLE_BOX_SIZE

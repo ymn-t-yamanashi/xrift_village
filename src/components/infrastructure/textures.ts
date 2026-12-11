@@ -5,11 +5,18 @@
  * albedo はほぼ白基調（material.color 乗算）。シードは WORLD.seed 由来、
  * Math.random・外部アセット不使用。錆・苔は控えめな汚し（古さの表現）。
  * モジュールレベルで 1 回だけ生成し、MAT と同様に破棄しない（アプリ生存中共有）。
+ *
+ * 品質ティア（plan W7/Q3-C）: size は QUALITY.texScale 乗数（low=0.5 → 128²）、
+ * aniso は QUALITY.aniso を全マップに設定。normalMap の載せ外しは
+ * materials.ts 側（QUALITY.normalMapOn）。
  */
 import { WORLD } from '../../constants'
+import { QUALITY } from '../../quality'
 import { makeTextureSet, type TextureSet } from '../../utils/textures'
 
 const S = WORLD.seed
+/** makeTextureSet の size（mount-frozen: QUALITY.texScale） */
+const TEX_SIZE = Math.max(64, Math.round(256 * QUALITY.texScale))
 
 const sstep = (a: number, b: number, x: number): number => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
@@ -27,6 +34,7 @@ export interface InfraTextures {
 export function createInfraTextures(): InfraTextures {
   // 橋コンクリート: 打継ぎの汚し + 細孔 + 大域的な stain + 錆 streak + 苔斑
   const concrete = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 201,
     normalStrength: 1.0,
     shade: (u, v, n) => {
@@ -60,6 +68,7 @@ export function createInfraTextures(): InfraTextures {
 
   // 道路表面（砂利）: 砂利粒 + 中規模 pebble + 粉塵
   const road = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 202,
     normalStrength: 2.4,
     shade: (u, v, n) => {
@@ -78,6 +87,7 @@ export function createInfraTextures(): InfraTextures {
 
   // 橋台・翼壁の石: ブロックトーン + 花崗岩 speckle + 水污渍 + 苔斑
   const stone = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 203,
     normalStrength: 1.8,
     shade: (u, v, n) => {
@@ -109,6 +119,7 @@ export function createInfraTextures(): InfraTextures {
   // 電柱・腕金: 縦の風化 streak + かすかな錆（instanceColor の混凝土/木 区別は維持、
   // albedo はほぼ白基調なので乗算で色分けが壊れない）
   const pole = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 204,
     normalStrength: 1.2,
     shade: (u, v, n) => {
@@ -130,6 +141,7 @@ export function createInfraTextures(): InfraTextures {
 
   // 絶縁体: 磁器表面の僅かな汚れと錆じみ（小さい部品なので極めて控えめ）
   const insulator = makeTextureSet({
+    size: TEX_SIZE,
     seed: S + 205,
     normalStrength: 1.0,
     shade: (u, v, n) => {
@@ -144,5 +156,11 @@ export function createInfraTextures(): InfraTextures {
     },
   })
 
-  return { concrete, road, stone, pole, insulator }
+  const out: InfraTextures = { concrete, road, stone, pole, insulator }
+  for (const set of Object.values(out)) {
+    set.map.anisotropy = QUALITY.aniso
+    set.normalMap.anisotropy = QUALITY.aniso
+    set.roughnessMap.anisotropy = QUALITY.aniso
+  }
+  return out
 }

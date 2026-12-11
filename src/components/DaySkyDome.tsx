@@ -3,6 +3,8 @@
  *
  * カメラに追従する大規模な球。 zenith→horizon のグラデーション、
  * 太陽面と後光、FBMノイズによる流れ雲をカスタムシェーダで描画する。
+ * オクターブ数（SKY_OCTAVES define）と球分割は QUALITY ティア依存
+ * （mount-frozen: skyOctaves / skySegments）。
  * 半径 1600m は xrift.json の camera.far (2000m) の範囲に収まる。
  */
 
@@ -10,6 +12,7 @@ import * as THREE from 'three'
 import { useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { SKY, SUN } from '../constants'
+import { QUALITY } from '../quality'
 
 const DOME_RADIUS = 1600
 
@@ -47,7 +50,7 @@ float vnoise(vec2 p) {
 float fbm(vec2 p) {
   float v = 0.0;
   float amp = 0.5;
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < SKY_OCTAVES; i++) {
     v += amp * vnoise(p);
     p = p * 2.03 + vec2(11.3, 7.7);
     amp *= 0.5;
@@ -103,6 +106,8 @@ export const DaySkyDome: React.FC = () => {
   const material = useMemo(() => {
     const sunDir = new THREE.Vector3(...SUN.dir).normalize()
     return new THREE.ShaderMaterial({
+      // オクターブ数（compile-time定数。mount-frozen）
+      defines: { SKY_OCTAVES: QUALITY.skyOctaves },
       uniforms: {
         uZenith: { value: new THREE.Color(SKY.zenith) },
         uHorizon: { value: new THREE.Color(SKY.horizon) },
@@ -127,7 +132,9 @@ export const DaySkyDome: React.FC = () => {
 
   return (
     <mesh ref={meshRef} renderOrder={-1000} frustumCulled={false}>
-      <sphereGeometry args={[DOME_RADIUS, 64, 32]} />
+      <sphereGeometry
+        args={[DOME_RADIUS, QUALITY.skySegments[0], QUALITY.skySegments[1]]}
+      />
       <primitive object={material} attach="material" />
     </mesh>
   )

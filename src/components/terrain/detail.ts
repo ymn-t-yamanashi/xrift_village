@@ -5,12 +5,13 @@
  * - albedo: 有機的な斑模様（多オクターブ fbm）+ 微細 speckle + 暗い草の房。
  *   平均は白附近（頂点カラーを過度に暗くしない）。僅かな暖色/寒色の振れ。
  * - height: 草の房・土の凹凸（中周波 fbm + 微細粒）→ ノーマルマップ用。
- * - rough: 0.82-1.0 の变化（土や砂利は粗く、草茂みは滑らか）。
+ * - rough: 0.82-1.0 の変化（土や砂利は粗く、草茂みは滑らか）。
  *
  * 1タイル = DETAIL_TILE_M メートル。Terrain.tsx が UV をワールドスケールに
  * 書き換えて使う（repeat は (1,1) のまま）。
  */
 import { WORLD } from '../../constants'
+import { QUALITY } from '../../quality'
 import { makeTextureSet, type TextureSet } from '../../utils/textures'
 
 /** 1タイルの広さ（メートル） */
@@ -24,10 +25,15 @@ const ss = (a: number, b: number, x: number): number => {
   return t * t * (3 - 2 * t)
 }
 
-/** 地面ディテールセットを生成する（呼び出し側で dispose すること） */
+/**
+ * 地面ディテールセットを生成する（呼び出し側で dispose すること）。
+ * Q3-B: size は QUALITY.texScale 乗数（high/mid 512² / low 256²）。
+ * texScale は mount-frozen のためマウント時の 1 回生成でよい。
+ * 本体 utils/textures.ts は変更しない（呼び出し側でのみ制御）。
+ */
 export function createGroundDetailSet(): TextureSet {
   return makeTextureSet({
-    size: 512,
+    size: Math.max(128, Math.round(512 * QUALITY.texScale)),
     seed: WORLD.seed + 401,
     normalStrength: 1.6,
     shade: (u, v, n) => {

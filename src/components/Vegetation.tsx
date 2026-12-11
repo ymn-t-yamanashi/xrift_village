@@ -7,27 +7,38 @@
  *   歩行スライン距離で LOD 分割（near/far）＋ 100m 空間チャンク分割で
  *   frustum culling を有効化（チャンク外は描画スキップ）。
  * - 高密度の森（縁の山塊＋hill、約6.4万本 ≈ スギ100倍）は 50m チャンク
- *   ＋チャンク中心距離で 3 段 LOD: ≤80m=針葉カード約640枚＋バーク幹、
- *   80〜240m=簡易スギ(36三角形)、>240m=コーン(7三角形)。チャンクご
- *   に 4 mesh を持ち（時間的に排他）、frustum culling＋0.2s スロットル
+ *   ＋チャンク中心距離で LOD: impostor ベイク成功後は ≤50m=針葉カード
+ *   約640枚＋バーク幹（復元 0.85×ヒステリシス）、>50m=オクタヘドラル
+ *   インポスター（cull 600m）。ベイク失敗時は従来 3 段（≤80m=カード/
+ *   80〜240m=簡易スギ36tri/>240m=コーン7tri）を温存。チャンクごとに
+ *   4 mesh を持ち（時間的に排他）、frustum culling＋0.2s スロットル
  *   の距離可視更新で描画。
+ * - オクタヘドラル インポスター（AGENTS ノート準拠）: アトラス2種
+ *   （スギ/広葉、2048²・low 1024²）。マウント時フレーム分割ベイク
+ *   （16視点/フレーム、完了まで count=0）、readback 被覆検査通過後の
+ *   み旧 path を切替（失敗時 warn1回＋旧 path 温存）。ヒーロー far 帯
+ *   （スギ >90m/広葉 >42m）も impostor へ切替。メンバーシップは
+ *   swap-pop インデックス圧縮＋near/far/impostor カウンター分離＋
+ *   ヒステリシス 0.85×。
  * - 芝生 約92万房（15倍）: tier0=歩行スライン 0.48m 密カーペット
  *   （可視 ≤150m、100m チャンク）、tier1=全面 1.15m アンダーレイ
- *   （可視 ≤400m、200m チャンク、frustum culling）。4枚ブレード8三角形。
+ *   （可視 ≤220m・low 160m、200m チャンク、frustum culling、復元
+ *   0.8×）。low は grassStride=2 で tier1 房数半分。4枚ブレード8三角形。
  * - Shared の geometry/material は part ごとに 1 セット（チャンク mesh
  *   で共有）、アンマウント時 1 回だけ dispose。チャンク mesh は
  *   instanceMatrix/instanceColor を所有。
  * - 木 collider: 広葉樹・ヒーロー スギは CylinderCollider、森は歩行
  *   スライン ≤160m の六角柱を 1 つの trimesh にマージ（≤1.5万本）。
- * - 風: 共有 wind ユニフォーム。ヒーロー（広葉樹・スギ）とチャンク
- *   mesh は空間位相（mvPosition 由来）で、竹・芦・葦・イネは aPhase
- *   属性でばらつかせる。
+ * - 竹・芦・葦・イネはチャンク化（200m）で frustum culling を有効化。
+ * - 風: 共有 wind ユニフォーム。全植生は空間位相（mvPosition 由来、
+ *   共有 geometry は aPhase を持たず定数 0 読込）。突風が空間を伝わる。
  */
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { CylinderCollider, RigidBody, TrimeshCollider } from '@react-three/rapier'
 import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { ROAD, SPAWN, WORLD } from '../constants'
+import { QUALITY } from '../quality'
 import { applyWind, createWindUniforms, type WindShape, type WindUniforms } from '../shaders/wind'
 import {
   buildBambooGeometry,
@@ -45,6 +56,18 @@ import {
   buildRiceTuftGeometry,
   buildReedGeometry,
 } from './vegetation/geometry'
+import {
+  createBaker,
+  type BakeResult,
+  type BakeSource,
+  type BakeSourcePart,
+} from './vegetation/impostor/bake'
+import { SwapPopField } from './vegetation/impostor/field'
+import {
+  createImpostorMaterial,
+  createImpostorUniforms,
+  type ImpostorUniformSet,
+} from './vegetation/impostor/material'
 import {
   buildBambooLayout,
   buildBroadleafLayout,
@@ -475,11 +498,15 @@ function createPartResources(
   })
   if (part.texture === 'bark') {
     material.map = textures.bark.map
-    material.normalMap = textures.bark.normalMap
+    // Q3-A: normalMapOn=false（low/Quest）ではノーマルマップを載せない
+    if (QUALITY.normalMapOn) {
+      material.normalMap = textures.bark.normalMap
+      material.normalScale = new THREE.Vector2(0.85, 0.85)
+    }
     material.roughnessMap = textures.bark.roughnessMap
-    material.normalScale = new THREE.Vector2(0.85, 0.85)
   } else if (part.texture === 'foliage') {
-    material.map = textures.foliage.map
+    // Q4: foliage は albedo のみ（CanvasTexture・normal/roughness 生成廃止）
+    material.map = textures.foliage
   } else if (part.texture === 'leaf') {
     // 葉カード: 単葉テクスチャの alpha 切り抜き（transparent なし + alphaTest）
     material.map = textures.leaf
@@ -552,31 +579,6 @@ function fillInstances(mesh: THREE.InstancedMesh, placements: readonly Placement
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
 }
 
-function buildPartMesh(
-  placements: readonly Placement[],
-  part: MeshPartSpec,
-  wind: WindUniforms,
-  textures: VegetationTextures,
-): THREE.InstancedMesh {
-  const { geo: geometry, mat: material } = createPartResources(part, wind, textures)
-  const mesh = new THREE.InstancedMesh(geometry, material, placements.length)
-  fillInstances(mesh, placements)
-  // 風シェーダが参照するインスタンスごとの位相属性（竹・芦・葦・イネのみ。
-  // ヒーローとチャンク mesh は共有 geometry のため aPhase を持たず、
-  // 空間位相でばらつかせる）
-  const phase = new Float32Array(placements.length)
-  for (let i = 0; i < placements.length; i++) phase[i] = placements[i].phase
-  geometry.setAttribute('aPhase', new THREE.InstancedBufferAttribute(phase, 1))
-
-  mesh.name = part.name
-  mesh.castShadow = part.castShadow
-  mesh.receiveShadow = true
-  // インスタンスはワールド全体に散布されるため単位ジオメトリの
-  // バウンディング球ではカリングできない（always visible）。
-  mesh.frustumCulled = false
-  return mesh
-}
-
 /** チャンクフィールドのグループ（共有リソース＋距離レンジ＋フィルタ） */
 interface FieldGroupSpec {
   name: string
@@ -586,48 +588,70 @@ interface FieldGroupSpec {
   /** チャンク中心距離 [min, max] メートル（max=Infinity で常時可視） */
   range: readonly [number, number]
   filter?: (p: Placement) => boolean
+  /** エントリ別ヒステリシス復元係数（既定 1=ステートレス） */
+  recover?: number
+  /** エントリ別 live max 距離（grass tier1 / 森 impostor 帯等） */
+  maxOf?: () => number
 }
 
 interface ChunkEntry {
   mesh: THREE.InstancedMesh
   min: number
   max: number
+  /** ヒステリシス: hi = visible ? max : max*recover（草 0.8/impostor 0.85） */
+  recover: number
+  /** live max 距離の供給関数（毎更新で評価） */
+  maxOf?: () => number
+  /** false = impostor ベイク成功後の旧 path 無効化（温存フラグ） */
+  enabled: boolean
+  /** 現在の可視状態（ヒステリシス記憶） */
+  visible: boolean
+  /** エントリ名（forest-card 検索等） */
+  name: string
 }
 
 interface ChunkRecord {
   centerX: number
   centerZ: number
   entries: ChunkEntry[]
+  /** チャンク内の配置 index（trackTrees 時のみ・森 impostor 同期用） */
+  trees: number[]
 }
 
 /**
  * 高密度配置をチャンク単位に分割して InstancedMesh 群を作る。
  * 各チャンク mesh は frustumCulled（boundingSphere はインスタンス込み）で、
  * 距離レンジは useFrame のスロットル更新で visible を切り替える。
+ * trackTrees 時、チャンク毎の配置 index も記録する（森 impostor の
+ * メンバーシップ切替用）。
  */
 function buildChunkField(
   placements: readonly Placement[],
   groups: readonly FieldGroupSpec[],
   chunkSize: number,
+  trackTrees = false,
 ): { meshes: THREE.InstancedMesh[]; chunks: ChunkRecord[] } {
   const meshes: THREE.InstancedMesh[] = []
   const chunks: ChunkRecord[] = []
   const n = Math.ceil(WORLD.size / chunkSize)
-  const buckets: Placement[][] = Array.from({ length: n * n }, () => [])
-  for (const p of placements) {
+  const buckets: number[][] = Array.from({ length: n * n }, () => [])
+  for (let i = 0; i < placements.length; i++) {
+    const p = placements[i]
     const qx = Math.min(n - 1, Math.max(0, Math.floor((p.x + WORLD.half) / chunkSize)))
     const qz = Math.min(n - 1, Math.max(0, Math.floor((p.z + WORLD.half) / chunkSize)))
-    buckets[qz * n + qx].push(p)
+    buckets[qz * n + qx].push(i)
   }
   for (let qz = 0; qz < n; qz++) {
     for (let qx = 0; qx < n; qx++) {
-      const list = buckets[qz * n + qx]
-      if (list.length === 0) continue
+      const idxs = buckets[qz * n + qx]
+      if (idxs.length === 0) continue
       const centerX = -WORLD.half + (qx + 0.5) * chunkSize
       const centerZ = -WORLD.half + (qz + 0.5) * chunkSize
       const entries: ChunkEntry[] = []
       for (const g of groups) {
-        const sel = g.filter ? list.filter(g.filter) : list
+        const sel = g.filter
+          ? idxs.map((i) => placements[i]).filter(g.filter)
+          : idxs.map((i) => placements[i])
         if (sel.length === 0) continue
         const mesh = new THREE.InstancedMesh(g.res.geo, g.res.mat, sel.length)
         fillInstances(mesh, sel)
@@ -637,9 +661,20 @@ function buildChunkField(
         mesh.computeBoundingSphere()
         if (mesh.boundingSphere) mesh.boundingSphere.radius += 0.8
         meshes.push(mesh)
-        entries.push({ mesh, min: g.range[0], max: g.range[1] })
+        entries.push({
+          mesh,
+          min: g.range[0],
+          max: g.range[1],
+          recover: g.recover ?? 1,
+          maxOf: g.maxOf,
+          enabled: true,
+          visible: false,
+          name: g.name,
+        })
       }
-      if (entries.length > 0) chunks.push({ centerX, centerZ, entries })
+      if (entries.length > 0) {
+        chunks.push({ centerX, centerZ, entries, trees: trackTrees ? idxs : [] })
+      }
     }
   }
   return { meshes, chunks }
@@ -650,15 +685,221 @@ function buildChunkField(
  *  有効化し、視界外のチャンクを描画しない（LOD 帯分割は従来どおり）。 */
 const HERO_CHUNK_SIZE = 100
 
+/** impostor 入/出ヒステリシス係数（AGENTS ノート 5.6 / プラン §3） */
+const IMPOSTOR_RECOVER = 0.85
+
+/** 竹・芦・葦・イネ等のチャンクサイズ（m）（Q2: frustum culling 有効化） */
+const FIELD_CHUNK_SIZE = 200
+
+/** ヒーロー種のバンド別インスタンス フィールド（T3: near/far 切替） */
+interface HeroPartField {
+  band: 'all' | 'near' | 'far'
+  field: SwapPopField
+}
+
+/** ヒーロー種ランタイム（レガシー chunks ＋ partFields ＋ impostor） */
+interface HeroSpeciesRuntime {
+  name: string
+  placements: readonly Placement[]
+  /** 木毎: true=near 帯（spine ≤ nearDist の静的分割・変更なし） */
+  nearBand: boolean[]
+  partFields: HeroPartField[]
+  impField: SwapPopField
+  /** 木毎 impostor 状態（ヒステリシス記憶） */
+  impState: boolean[]
+  /** 旧 path のチャンク（ベイク成功フラグ背後で温存） */
+  chunkRecords: ChunkRecord[]
+  /** true=impostor アクティブ（旧 chunks 無効化済み） */
+  active: boolean
+}
+
+interface ImpostorExtras {
+  plane: THREE.PlaneGeometry
+  materials: THREE.MeshBasicMaterial[]
+  sets: ImpostorUniformSet[]
+}
+
+interface BuiltVegetation {
+  chunkMeshes: THREE.InstancedMesh[]
+  chunks: ChunkRecord[]
+  heroRuntimes: HeroSpeciesRuntime[]
+  impostorMeshes: THREE.InstancedMesh[]
+  forestChunks: ChunkRecord[]
+  forestNearEntries: ChunkEntry[]
+  forestFarEntries: ChunkEntry[]
+  forestCardEntries: (ChunkEntry | undefined)[]
+  forestImpOn: boolean[]
+  forestImpField: SwapPopField
+  forestActive: boolean
+  colliders: TreeCollider[]
+  forestTrimesh: { vertices: Float32Array; indices: Uint32Array } | null
+  shared: PartResources[]
+  bakeSources: BakeSource[]
+  impExtras: ImpostorExtras
+}
+
+/**
+ * チャンク可視更新（0.2s スロットル共有・Q1: エントリ別ヒステリシス）。
+ * hi = visible ? max : max*recover — 可視エントリは max で隠し、非可視は
+ * recover×max で復元（デッドバンド振動を防止）。min 境界はステートレス
+ * （d >= min、連続帯のギャップ防止）。森 impostor アクティブ時はチャンク
+ * 毎にカード⇄impostor を切替、ヒーロー種は木毎の near/far/impostor
+ * メンバーシップを同期する。
+ */
+function updateVegetationVisibility(
+  built: BuiltVegetation,
+  camX: number,
+  camZ: number,
+): void {
+  for (const chunk of built.chunks) {
+    const d = Math.hypot(camX - chunk.centerX, camZ - chunk.centerZ)
+    for (const e of chunk.entries) {
+      if (!e.enabled) {
+        e.mesh.visible = false
+        e.visible = false
+        continue
+      }
+      const max = e.maxOf ? e.maxOf() : e.max
+      const hi = e.visible ? max : max * e.recover
+      e.visible = d >= e.min && d <= hi
+      e.mesh.visible = e.visible
+    }
+  }
+  if (built.forestActive) {
+    let dirty = false
+    for (let ci = 0; ci < built.forestChunks.length; ci++) {
+      const rec = built.forestChunks[ci]
+      const d = Math.hypot(camX - rec.centerX, camZ - rec.centerZ)
+      const card = built.forestCardEntries[ci]
+      const want =
+        !(card !== undefined && card.visible) && d <= QUALITY.impostorCullRange
+      if (want !== built.forestImpOn[ci]) {
+        built.forestImpOn[ci] = want
+        built.forestImpField.syncBatch(rec.trees, want)
+        dirty = true
+      }
+    }
+    if (dirty) built.forestImpField.flush()
+  }
+  for (const rt of built.heroRuntimes) {
+    if (rt.active) syncHeroSpecies(rt, camX, camZ)
+  }
+}
+
+/**
+ * ヒーロー種の木毎メンバーシップ切替（T3）: near/far 実 geometry ⇄
+ * impostor（camera 距離・ヒステリシス 0.85×・cull=impostorCullRange）。
+ * nearBand（spine 静的分割）は変更なし。入距離は live の
+ * QUALITY.impostorCedarIn / impostorBroadleafIn。
+ */
+function syncHeroSpecies(rt: HeroSpeciesRuntime, camX: number, camZ: number): void {
+  const tin =
+    rt.name === 'cedar' ? QUALITY.impostorCedarIn : QUALITY.impostorBroadleafIn
+  const tout = tin * IMPOSTOR_RECOVER
+  const cull = QUALITY.impostorCullRange
+  let dirty = false
+  for (let i = 0; i < rt.placements.length; i++) {
+    const p = rt.placements[i]
+    const d = Math.hypot(camX - p.x, camZ - p.z)
+    const imp = rt.impState[i] ? d > tout : d > tin
+    const on = d <= cull
+    const real = !imp && on
+    if (real) {
+      for (const pf of rt.partFields) {
+        const want =
+          pf.band === 'all' ||
+          (pf.band === 'near' ? rt.nearBand[i] : !rt.nearBand[i])
+        if (pf.field.sync(i, want)) dirty = true
+      }
+    } else {
+      for (const pf of rt.partFields) {
+        if (pf.field.sync(i, false)) dirty = true
+      }
+    }
+    if (rt.impField.sync(i, imp && on)) dirty = true
+    rt.impState[i] = imp
+  }
+  if (dirty) {
+    for (const pf of rt.partFields) pf.field.flush()
+    rt.impField.flush()
+  }
+}
+
+/**
+ * ベイク結果の適用（B1 フォールバック）: 成功時のみ impostor path へ
+ * 切替 — 森カード帯を impostorForestIn ＋復元 0.85× に縮小、simple/cone
+ * を無効化（enabled フラグ背後で温存）、ヒーロー旧 chunks を無効化。
+ * 失敗時は旧 path を温存（warn は bake.ts 内で1回）。
+ */
+function applyBakeResults(
+  built: BuiltVegetation,
+  results: readonly BakeResult[],
+  applied: Set<string>,
+  camX: number,
+  camZ: number,
+): void {
+  let changed = false
+  for (const res of results) {
+    if (applied.has(res.name)) continue
+    applied.add(res.name)
+    if (!res.ok) continue
+    if (res.name === 'cedar') {
+      for (const e of built.forestNearEntries) {
+        e.recover = IMPOSTOR_RECOVER
+        e.maxOf = () => QUALITY.impostorForestIn
+      }
+      for (const e of built.forestFarEntries) e.enabled = false
+      built.forestActive = true
+      changed = true
+    }
+    const rt = built.heroRuntimes.find((r) => r.name === res.name)
+    if (rt) {
+      for (const rec of rt.chunkRecords) {
+        for (const e of rec.entries) e.enabled = false
+      }
+      rt.active = true
+      changed = true
+    }
+  }
+  if (changed) updateVegetationVisibility(built, camX, camZ)
+}
+
 export function Vegetation() {
   const wind = useMemo(createWindUniforms, [])
   const textures = useMemo(createVegetationTextures, [])
+  const gl = useThree((s) => s.gl)
   const visTimer = useRef(1)
+  const bakeHandled = useRef(false)
+  const appliedBakes = useRef(new Set<string>())
 
-  const built = useMemo(() => {
-    const heroMeshes: THREE.InstancedMesh[] = []
-    const heroChunkRes: PartResources[] = []
-    const heroChunkMeshes: THREE.InstancedMesh[] = []
+  const built = useMemo((): BuiltVegetation => {
+    const chunkMeshes: THREE.InstancedMesh[] = []
+    const chunks: ChunkRecord[] = []
+    const sharedRes: PartResources[] = []
+    const heroRuntimes: HeroSpeciesRuntime[] = []
+    const impostorMeshes: THREE.InstancedMesh[] = []
+    const impPlane = new THREE.PlaneGeometry(1, 1)
+    const cedarSet = createImpostorUniforms()
+    const broadSet = createImpostorUniforms()
+    const matCedar = createImpostorMaterial('cedar', cedarSet)
+    const matBroad = createImpostorMaterial('broadleaf', broadSet)
+    // impostor mesh: count=0 開始（5.3）・swap-pop フィールド（5.5）・
+    // 影オフ（ベイク済みビルボードは影を持たせない）
+    const makeImpMesh = (
+      name: string,
+      mat: THREE.MeshBasicMaterial,
+      cap: number,
+    ): THREE.InstancedMesh => {
+      const mesh = new THREE.InstancedMesh(impPlane, mat, cap)
+      mesh.count = 0
+      mesh.visible = false
+      mesh.castShadow = false
+      mesh.receiveShadow = false
+      mesh.frustumCulled = true
+      mesh.name = name
+      impostorMeshes.push(mesh)
+      return mesh
+    }
     let broadleafPlacements: Placement[] = []
     let cedarPlacements: Placement[] = []
     for (const spec of SPECIES) {
@@ -667,11 +908,9 @@ export function Vegetation() {
       if (spec.name === 'cedar') cedarPlacements = placements
       if (placements.length === 0) continue
       if (spec.lod) {
-        // ヒーローは空間チャンク分割し、チャンク毎の boundingSphere で
-        // frustum culling を有効化する（従来はワールド全体散布のため
-        // frustumCulled=false で常に全本描画だった）。LOD 帯分割
-        // （歩行スライン距離）は変更なし。共有 geometry に aPhase を
-        // 持たせないため風は空間位相にフォールバック（芝生・森と同一）。
+        // ヒーロー: 旧チャンク path（ベイク成功フラグ背後で温存）＋
+        // partFields（near/far バンド別メンバー）＋ impostor field（T3）。
+        // spine 分割（nearBand）と風は空間位相（変更なし）。
         const lod = spec.lod
         const nearSet = new Set<Placement>()
         let hasFar = false
@@ -681,13 +920,22 @@ export function Vegetation() {
         }
         const isNear = (p: Placement) => nearSet.has(p)
         const isFar = (p: Placement) => !nearSet.has(p)
+        // 共有リソースはキャッシュ（旧 chunks と partFields で共有）
+        const resCache = new Map<string, PartResources>()
+        const getRes = (part: MeshPartSpec): PartResources => {
+          let res = resCache.get(part.name)
+          if (!res) {
+            res = createPartResources(part, wind, textures)
+            resCache.set(part.name, res)
+            sharedRes.push(res)
+          }
+          return res
+        }
         const groups: FieldGroupSpec[] = []
         const addGroup = (part: MeshPartSpec, filter?: (p: Placement) => boolean) => {
-          const res = createPartResources(part, wind, textures)
-          heroChunkRes.push(res)
           groups.push({
             name: part.name,
-            res,
+            res: getRes(part),
             castShadow: part.castShadow,
             receiveShadow: true,
             range: [0, Infinity],
@@ -703,22 +951,103 @@ export function Vegetation() {
           addGroup(lod.far, isFar)
           for (const fp of lod.farExtra ?? []) addGroup(fp, isFar)
         }
-        heroChunkMeshes.push(...buildChunkField(placements, groups, HERO_CHUNK_SIZE).meshes)
+        const fallback = buildChunkField(placements, groups, HERO_CHUNK_SIZE)
+        chunkMeshes.push(...fallback.meshes)
+        chunks.push(...fallback.chunks)
+        // band 別メンバー field（count=0 開始・swap-pop・boundingSphere に
+        // pad 2m: 単位ジオメトリ＋風変位ぶんのカリング誤除去防止）
+        const partFields: HeroPartField[] = []
+        const addPartField = (
+          part: MeshPartSpec,
+          band: 'all' | 'near' | 'far',
+          cap: number,
+        ): void => {
+          if (cap <= 0) return
+          const res = getRes(part)
+          const mesh = new THREE.InstancedMesh(res.geo, res.mat, cap)
+          mesh.count = 0
+          mesh.visible = false
+          mesh.castShadow = part.castShadow
+          mesh.receiveShadow = true
+          mesh.frustumCulled = true
+          mesh.name = `${part.name}-pf`
+          chunkMeshes.push(mesh)
+          partFields.push({ band, field: new SwapPopField(mesh, placements, 2) })
+        }
+        for (const part of spec.parts) addPartField(part, 'all', placements.length)
+        if (nearSet.size > 0) {
+          addPartField(lod.near, 'near', nearSet.size)
+          for (const np of lod.nearExtra ?? []) addPartField(np, 'near', nearSet.size)
+        }
+        if (hasFar) {
+          const farCap = placements.length - nearSet.size
+          addPartField(lod.far, 'far', farCap)
+          for (const fp of lod.farExtra ?? []) addPartField(fp, 'far', farCap)
+        }
+        const impMesh = makeImpMesh(
+          `imp-${spec.name}`,
+          spec.name === 'cedar' ? matCedar : matBroad,
+          placements.length,
+        )
+        // pad 16m: シェーダ側ビルボード拡張（uHalfXZ/uHalfY×scale）ぶん
+        const impField = new SwapPopField(impMesh, placements, 16)
+        heroRuntimes.push({
+          name: spec.name,
+          placements,
+          nearBand: placements.map((p) => nearSet.has(p)),
+          partFields,
+          impField,
+          impState: placements.map(() => false),
+          chunkRecords: fallback.chunks,
+          active: false,
+        })
       } else {
+        // Q2: 竹・芦・葦・イネ → チャンク化（200m）で frustum culling を
+        // 有効化。風は空間位相採用（共有 geometry に aPhase を持たせない
+        // →定数 0 読込→空間位相。草/森と整合・buildPartMesh 廃止）。
         for (const part of spec.parts) {
-          heroMeshes.push(buildPartMesh(placements, part, wind, textures))
+          const res = createPartResources(part, wind, textures)
+          sharedRes.push(res)
+          const field = buildChunkField(
+            placements,
+            [
+              {
+                name: part.name,
+                res,
+                castShadow: part.castShadow,
+                receiveShadow: true,
+                range: [0, Infinity],
+              },
+            ],
+            FIELD_CHUNK_SIZE,
+          )
+          chunkMeshes.push(...field.meshes)
+          chunks.push(...field.chunks)
         }
       }
     }
 
-    // 高密度フィールドの共有リソース（芝生・森2段）
+    // 高密度フィールドの共有リソース（芝生・森）
     const grassRes = createPartResources(GRASS_PART, wind, textures)
     const forestCardRes = createPartResources(FOREST_CARD_PART, wind, textures)
     const forestCardTrunkRes = createPartResources(FOREST_CARD_TRUNK_PART, wind, textures)
     const forestSimpleRes = createPartResources(FOREST_SIMPLE_PART, wind, textures)
     const forestConeRes = createPartResources(FOREST_CONE_PART, wind, textures)
+    sharedRes.push(
+      grassRes,
+      forestCardRes,
+      forestCardTrunkRes,
+      forestSimpleRes,
+      forestConeRes,
+    )
 
-    const grass = buildGrassLayout()
+    // Q1: 草 tier1 可視 400m → QUALITY.grassTier1Range（220/220/160、復元
+    // 0.8×）。grassStride（mount-frozen）: low で tier1 房数半分。
+    const grassAll = buildGrassLayout()
+    const grass =
+      QUALITY.grassStride > 1
+        ? grassAll.filter((p, i) => p.tier !== 1 || i % QUALITY.grassStride === 0)
+        : grassAll
     const grassA = buildChunkField(
       grass,
       [
@@ -728,6 +1057,7 @@ export function Vegetation() {
           castShadow: false,
           receiveShadow: true,
           range: [0, 150],
+          recover: 0.8,
           filter: (p) => p.tier === 0,
         },
       ],
@@ -741,7 +1071,9 @@ export function Vegetation() {
           res: grassRes,
           castShadow: false,
           receiveShadow: true,
-          range: [0, 400],
+          range: [0, QUALITY.grassTier1Range],
+          recover: 0.8,
+          maxOf: () => QUALITY.grassTier1Range,
           filter: (p) => p.tier === 1,
         },
       ],
@@ -781,68 +1113,183 @@ export function Vegetation() {
         },
       ],
       50,
+      true,
     )
+    const forestChunks = forestField.chunks
+    // 森 impostor 同期用エントリ索引（T2）: card 帯=近帯・simple/cone=遠帯
+    const forestCardEntries: (ChunkEntry | undefined)[] = forestChunks.map((rec) =>
+      rec.entries.find((e) => e.name === 'forest-card'),
+    )
+    const forestNearEntries: ChunkEntry[] = []
+    const forestFarEntries: ChunkEntry[] = []
+    for (const rec of forestChunks) {
+      for (const e of rec.entries) {
+        if (e.name === 'forest-card' || e.name === 'forest-card-trunk') {
+          forestNearEntries.push(e)
+        } else {
+          forestFarEntries.push(e)
+        }
+      }
+    }
+    const forestImpMesh = makeImpMesh('imp-forest', matCedar, forest.length)
+    const forestImpField = new SwapPopField(forestImpMesh, forest, 16)
+
+    // ベイクソース（T2/T3）: スギ=幹＋near 樹冠＋near 針葉カード、広葉=
+    // near 幹＋near 樹冠＋near 葉カード。geometry は呼び出し側所有
+    // （アンマウント時 dispose）。uvScale はマテリアル repeat と一致。
+    const barkUv: readonly [number, number] = [
+      textures.bark.map.repeat.x,
+      textures.bark.map.repeat.y,
+    ]
+    const mkPart = (
+      buildGeometry: () => THREE.BufferGeometry,
+      map: THREE.Texture,
+      alphaCut: number,
+      uvScale: readonly [number, number],
+    ): BakeSourcePart | null => {
+      try {
+        return { geometry: buildGeometry(), map, alphaCut, uvScale }
+      } catch {
+        return null
+      }
+    }
+    const cedarParts: BakeSourcePart[] = []
+    const broadParts: BakeSourcePart[] = []
+    const cedarTrunk = mkPart(buildCedarTrunkGeometry, textures.bark.map, 0, barkUv)
+    if (cedarTrunk) cedarParts.push(cedarTrunk)
+    const cedarCrown = mkPart(
+      () => buildCedarCrownGeometry('near'),
+      textures.foliage,
+      0,
+      [1, 1],
+    )
+    if (cedarCrown) cedarParts.push(cedarCrown)
+    const cedarNeedles = mkPart(buildCedarNeedleCardsGeometry, textures.needle, 0.5, [1, 1])
+    if (cedarNeedles) cedarParts.push(cedarNeedles)
+    const broadTrunk = mkPart(
+      () => buildBroadleafTrunkGeometry('near'),
+      textures.bark.map,
+      0,
+      barkUv,
+    )
+    if (broadTrunk) broadParts.push(broadTrunk)
+    const broadCrown = mkPart(
+      () => buildBroadleafCrownGeometry('near'),
+      textures.foliage,
+      0,
+      [1, 1],
+    )
+    if (broadCrown) broadParts.push(broadCrown)
+    const broadLeaves = mkPart(
+      buildBroadleafLeafCardsGeometry,
+      textures.leaf,
+      0.45,
+      [1, 1],
+    )
+    if (broadLeaves) broadParts.push(broadLeaves)
+    const bakeSources: BakeSource[] = []
+    if (cedarParts.length > 0) {
+      bakeSources.push({ name: 'cedar', parts: cedarParts, uniforms: cedarSet.uniforms })
+    }
+    if (broadParts.length > 0) {
+      bakeSources.push({
+        name: 'broadleaf',
+        parts: broadParts,
+        uniforms: broadSet.uniforms,
+      })
+    }
 
     return {
-      heroMeshes,
-      chunkMeshes: [
-        ...heroChunkMeshes,
-        ...grassA.meshes,
-        ...grassB.meshes,
-        ...forestField.meshes,
+      chunkMeshes,
+      chunks: [
+        ...chunks,
+        ...grassA.chunks,
+        ...grassB.chunks,
+        ...forestChunks,
       ],
-      chunks: [...grassA.chunks, ...grassB.chunks, ...forestField.chunks],
+      heroRuntimes,
+      impostorMeshes,
+      forestChunks,
+      forestNearEntries,
+      forestFarEntries,
+      forestCardEntries,
+      forestImpOn: forestChunks.map(() => false),
+      forestImpField,
+      forestActive: false,
       colliders: buildTreeColliders(broadleafPlacements, cedarPlacements),
       forestTrimesh: buildForestTrimesh(forest),
-      shared: [
-        ...heroChunkRes,
-        grassRes,
-        forestCardRes,
-        forestCardTrunkRes,
-        forestSimpleRes,
-        forestConeRes,
-      ] as PartResources[],
+      shared: sharedRes,
+      bakeSources,
+      impExtras: {
+        plane: impPlane,
+        materials: [matCedar, matBroad],
+        sets: [cedarSet, broadSet],
+      },
     }
   }, [wind, textures])
 
-  // 毎フレーム: uTime 更新。0.2s スロットルでチャンク距離可視を更新。
+  const baker = useMemo(
+    () =>
+      createBaker({
+        renderer: gl,
+        sources: built.bakeSources,
+        atlasSize: QUALITY.impostorAtlasSize,
+      }),
+    [gl, built],
+  )
+
+  // 毎フレーム: uTime 更新＋フレーム分割ベイクキュー（完了まで count=0）。
+  // 0.2s スロットルでチャンク距離可視＋impostor メンバーシップを更新。
   useFrame((state, delta) => {
     wind.uTime.value = state.clock.elapsedTime
+    if (!bakeHandled.current) {
+      if (baker.active) {
+        baker.step()
+      } else {
+        const cam = state.camera.position
+        applyBakeResults(built, baker.results(), appliedBakes.current, cam.x, cam.z)
+        bakeHandled.current = true
+      }
+    }
     visTimer.current += delta
     if (visTimer.current < 0.2) return
     visTimer.current = 0
     const cam = state.camera.position
-    for (const chunk of built.chunks) {
-      const d = Math.hypot(cam.x - chunk.centerX, cam.z - chunk.centerZ)
-      for (const e of chunk.entries) {
-        e.mesh.visible = d >= e.min && d <= e.max
-      }
-    }
+    updateVegetationVisibility(built, cam.x, cam.z)
   })
 
   useEffect(() => {
     return () => {
-      for (const mesh of built.heroMeshes) {
-        mesh.geometry.dispose()
-        ;(mesh.material as THREE.Material).dispose()
-        mesh.dispose()
+      baker.dispose()
+      for (const src of built.bakeSources) {
+        for (const part of src.parts) part.geometry.dispose()
       }
-      // チャンク mesh は instance バッファのみ所有（geo/mat は shared）
+      // チャンク/partField/impostor mesh は instance バッファのみ所有
+      // （geo/mat は shared/impExtras）
       for (const mesh of built.chunkMeshes) mesh.dispose()
+      for (const mesh of built.impostorMeshes) mesh.dispose()
       for (const res of built.shared) {
         res.geo.dispose()
         res.mat.dispose()
       }
+      built.impExtras.plane.dispose()
+      for (const m of built.impExtras.materials) m.dispose()
+      for (const s of built.impExtras.sets) {
+        s.placeholder.dispose()
+        if (s.uniforms.uAtlas.value !== s.placeholder) {
+          s.uniforms.uAtlas.value.dispose()
+        }
+      }
       textures.dispose()
     }
-  }, [built, textures])
+  }, [built, textures, baker])
 
   return (
     <group name="vegetation">
-      {built.heroMeshes.map((mesh) => (
+      {built.chunkMeshes.map((mesh) => (
         <primitive key={mesh.name} object={mesh} />
       ))}
-      {built.chunkMeshes.map((mesh) => (
+      {built.impostorMeshes.map((mesh) => (
         <primitive key={mesh.name} object={mesh} />
       ))}
       {/* 幹 collider: 歩行時のすり抜け（木へのめり込み/通過）防止 */}

@@ -139,7 +139,7 @@ const SPECIES: readonly SpeciesSpec[] = [
     ],
     // 幹・樹冠 LOD: near=内部ダーク小房＋針葉カード約8700枚（樹冠表面は
     // 針葉カード全面） / far=層状葉房 whorl 16段（外輪垂れ＋内輪立ち・
-    // 块フィラーなし）＋頂上スパイク。カードの wind・flutter は樹冠と
+    // 塊フィラーなし）＋頂上スパイク。カードの wind・flutter は樹冠と
     // 同一パラメタ（たわみが一致し乖離しない）。
     lod: {
       nearDist: 90,
@@ -837,7 +837,7 @@ function applyBakeResults(
   applied: Set<string>,
   camX: number,
   camZ: number,
-): void {
+): boolean {
   let changed = false
   for (const res of results) {
     if (applied.has(res.name)) continue
@@ -862,6 +862,7 @@ function applyBakeResults(
     }
   }
   if (changed) updateVegetationVisibility(built, camX, camZ)
+  return changed
 }
 
 export function Vegetation() {
@@ -1247,7 +1248,15 @@ export function Vegetation() {
         baker.step()
       } else {
         const cam = state.camera.position
-        applyBakeResults(built, baker.results(), appliedBakes.current, cam.x, cam.z)
+        const changed = applyBakeResults(
+          built,
+          baker.results(),
+          appliedBakes.current,
+          cam.x,
+          cam.z,
+        )
+        // impostor 切替で影のメンバーシップが変わるため、手動影マップを再ベイク
+        if (changed) gl.shadowMap.needsUpdate = true
         bakeHandled.current = true
       }
     }

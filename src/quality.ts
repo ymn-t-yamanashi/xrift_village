@@ -146,8 +146,8 @@ function profileFor(tier: QualityTier): QualityProfile {
         particleCount: 1200,
         waterNormalLayers: 2,
         waterDetailRange: 120,
-        transmission: true,
-        transmissionRange: 130,
+        transmission: false,
+        transmissionRange: 0,
         blobShadow: true,
         infraPoleRange: 480,
         infraBusStopRange: 450,
@@ -179,8 +179,8 @@ function profileFor(tier: QualityTier): QualityProfile {
         particleCount: 800,
         waterNormalLayers: 2,
         waterDetailRange: 100,
-        transmission: true,
-        transmissionRange: 130,
+        transmission: false,
+        transmissionRange: 0,
         blobShadow: true,
         infraPoleRange: 400,
         infraBusStopRange: 380,
@@ -309,7 +309,10 @@ let downgraded = false
 function applyDowngrade(): void {
   if (downgraded) return
   const next = nextLowerTier(QUALITY.tier)
-  if (!next) return
+  if (!next) {
+    downgraded = true // 最下位ティアなのでウォッチドッグを停止
+    return
+  }
   downgraded = true
   const merged = mergedAfterDowngrade(QUALITY, next)
   Object.assign(QUALITY, merged)
@@ -339,6 +342,7 @@ function startWatchdog(): void {
   let slowStreak = 0
   let accSum = 0
   let accFrames = 0
+  let warmupDone = false
 
   const resetWindow = (t: number) => {
     windowStart = t
@@ -353,9 +357,12 @@ function startWatchdog(): void {
       if (windowStart < 0) {
         windowStart = t
       }
-      if (t - windowStart < WARMUP_MS) {
-        // ウォームアップ: 計測せず窓を流し続ける
-        resetWindow(t)
+      if (!warmupDone) {
+        // ウォームアップ: 5s 経過後に一度だけ窓を確定する
+        if (t - windowStart >= WARMUP_MS) {
+          warmupDone = true
+          resetWindow(t)
+        }
       } else {
         accSum += dt
         accFrames += 1
@@ -382,6 +389,7 @@ function startWatchdog(): void {
     slowStreak = 0
     accSum = 0
     accFrames = 0
+    warmupDone = false
   })
 
   window.requestAnimationFrame(step)

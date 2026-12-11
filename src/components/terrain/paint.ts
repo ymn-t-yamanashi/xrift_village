@@ -169,7 +169,7 @@ function paintUpland(x: number, z: number, y: number, out: Rgb): void {
     blend(out, out, TMP, villageT)
   }
 
-  // 建物の接地面: 家のまわりを踏み固めた土の apron（脏・暗め）
+  // 建物の接地面: 家のまわりを踏み固めた土の apron（汚れ・暗め）
   for (const hse of HOUSES) {
     const ex = Math.max(0, Math.abs(x - hse.x) - (hse.w / 2 + hse.overhang))
     const ez = Math.max(0, Math.abs(z - hse.z) - (hse.d / 2 + hse.overhang))

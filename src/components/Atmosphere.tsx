@@ -250,7 +250,7 @@ function AirParticles() {
 // ---------------------------------------------------------------- 鳥
 
 const BIRD_COUNT = 8
-/** 旋回中心 (x, z): 南東の縁の山块の上（集落から ~260m、雾で slightly 霞む距離） */
+/** 旋回中心 (x, z): 南東の縁の山塊の上（集落から ~260m、霧で slightly 霞む距離） */
 const FLOCK_CENTER_X = 385
 const FLOCK_CENTER_Z = 250
 

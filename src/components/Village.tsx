@@ -6,10 +6,10 @@
  * 接地は getTerrainHeight（凍結コアAPI）参照。shadow は全 mesh に
  * castShadow + receiveShadow（ガラスは屈折のため影対象外）。
  *
- * - 汚し（苔・錆・脏・灰化）は weathering.ts が頂点色として焼き込み、
+ * - 汚し（苔・錆・汚れ・灰化）は weathering.ts が頂点色として焼き込み、
  *   solid material は vertexColors: true で乗算する。
  * - ガラス窓は MeshPhysicalMaterial の transmission + IOR による
- *   屈折（RTX 相当の画面空间屈折）。伝送パスのコスト対策として、集落
+ *   屈折（RTX 相当の画面空間屈折）。伝送パスのコスト対策として、集落
  *   中心から 130m 以内は transmission、140m 以遠は単純透明 + envMap
  *   へ切り替える（130-140m は現状維持のヒステリシス）。さらに
  *   transmission RT 解像度を 0.5 に半減する。

@@ -425,10 +425,10 @@ export function createBaker(opts: {
   }
 
   function stepViews(st: SpeciesBake): void {
-    if (st.viewIdx === 0) {
-      renderer.setRenderTarget(st.rt)
-      renderer.setClearColor(0x000000, 0)
-    }
+    // restoreRenderer が毎スライスRT/クリアを戻すため、各スライス先頭で再設定する
+    // （16視点以降がアプリのRTへ描画されず、クリアアルファ>0でも背景が不透明化しない）
+    renderer.setRenderTarget(st.rt)
+    renderer.setClearColor(0x000000, 0)
     const end = Math.min(st.viewIdx + VIEWS_PER_FRAME, IMPOSTOR_VIEW_COUNT)
     for (; st.viewIdx < end; st.viewIdx++) {
       const idx = st.viewIdx
@@ -574,15 +574,19 @@ export function createBaker(opts: {
     try {
       if (st.phase === 'views') stepViews(st)
       else if (st.phase === 'dilate') stepDilate(st)
-      else finishSpecies(st)
+      else {
+        // 種完了時のみ次種へ進む（無条件進行は部分ベイクで resultsList を空にする）
+        finishSpecies(st)
+        speciesIdx++
+      }
     } catch (err) {
       console.warn(`[impostor] bake step error for "${st.source.name}" — keeping legacy path`, err)
       st.failed = true
       finishSpecies(st)
+      speciesIdx++
     } finally {
       restoreRenderer(saved)
     }
-    speciesIdx++
     if (speciesIdx >= states.length) activeFlag = false
   }
 

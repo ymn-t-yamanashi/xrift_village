@@ -268,7 +268,7 @@ function createNeedleTexture(seed: number, size: number): THREE.CanvasTexture {
   ctx.beginPath()
   ctx.moveTo(cx - size * 0.03, baseY)
   for (const nd of needles) {
-    const rMid = nd.L * 0.62 // 中间は針先より内側（塊）
+    const rMid = nd.L * 0.62 // 中間は針先より内側（塊）
     const mx = cx + Math.sin(nd.a) * rMid
     const my = baseY - Math.cos(nd.a) * rMid
     ctx.lineTo(mx, my)
@@ -495,7 +495,7 @@ export function createVegetationTextures(): VegetationTextures {
   // --- bark: 赤茶系の縦繊維 ---
   const barkDark = new THREE.Color(PALETTE.houseWoodDark)
   const barkLight = new THREE.Color(PALETTE.houseWood)
-  /** 古さ: 樹皮の銀白色风化（weathered silvering） */
+  /** 古さ: 樹皮の銀白色風化（weathered silvering） */
   const barkSilver = new THREE.Color('#8a8578')
   /** 古さ: 枯れ葉（straw drying） */
   const strawDry = { r: 172, g: 156, b: 104 }
@@ -515,7 +515,7 @@ export function createVegetationTextures(): VegetationTextures {
         .copy(barkDark)
         .lerp(barkLight, THREE.MathUtils.clamp(t * 1.3, 0, 1))
         .multiplyScalar(crack * (0.88 + 0.24 * plate))
-      // 古さ: 縦ストライクに従って銀白色に风化（古い樹皮）
+      // 古さ: 縦ストライクに従って銀白色に風化（古い樹皮）
       const silver = 0.1 + 0.18 * streakFbm(u + 0.53, v + 0.29, 8, 2, seed + 74)
       barkC.lerp(barkSilver, silver)
       // 赤み寄せる（スギの赤茶樹皮）
@@ -531,6 +531,7 @@ export function createVegetationTextures(): VegetationTextures {
   })
   for (const tex of [barkSet.map, barkSet.normalMap, barkSet.roughnessMap]) {
     tex.repeat.set(2, 4)
+    tex.anisotropy = Math.min(4, QUALITY.aniso)
   }
 
   // --- foliage: 樹冠の斑紋（albedo のみ・Q4: normal/roughness 生成廃止。

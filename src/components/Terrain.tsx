@@ -9,7 +9,7 @@
  *   チャンク距離は AABB クランプ、LOD はヒステリシス付き（./terrain/chunks）。
  *   base と L0/L1 の重なり面は polygonOffset（material clone）で Z-fighting を回避。
  * - 遅延生成: chunkGenBudgetMs/フレームの予算内で行単位の time-slicing。
- *   .camera 距離の近い未生成チャンクから順に構築（起動時はスポーン近傍が先）。
+ *   camera 距離の近い未生成チャンクから順に構築（起動時はスポーン近傍が先）。
  * - テクスチャ: ./terrain/detail のプロシージャルセット（Q3-B: size は
  *   QUALITY.texScale 乗数、aniso は QUALITY.aniso 上限）。UV はワールド整列。
  * - 物理: 既存の trimesh collider（128seg）を無変更で維持。
@@ -81,7 +81,8 @@ export function Terrain() {
     const baseMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: detail.map,
-      normalMap: detail.normalMap,
+      // normalMap は品質ティアで off にできる（low）。本体テクスチャは生成されるまま
+      normalMap: QUALITY.normalMapOn ? detail.normalMap : undefined,
       roughnessMap: detail.roughnessMap,
       roughness: 1,
       metalness: 0,
@@ -164,7 +165,7 @@ export function Terrain() {
       }
       if (!bestState || !bestCell) break
       const filled = advanceChunkBuild(bestState, bestCell, Number.POSITIVE_INFINITY, deadline)
-      if (filled === 0) break // 予算が初行之前に尽きた
+      if (filled === 0) break // 予算が初行の前に尽きた
       if (!bestState.done) break // 構築中チャンクは次フレームで再開
     }
 

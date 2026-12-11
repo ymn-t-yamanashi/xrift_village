@@ -270,7 +270,7 @@ export function buildCedarTrunkGeometry(): THREE.BufferGeometry {
  * スギの樹冠: 'near' は樹冠内部の很小的ダーク房のみ（樹冠表面の針葉は
  * buildCedarNeedleCardsGeometry の針葉カードが全面担当 — 粗い低ポリ塊を
  * 表面に出さない）。'far' は whorl ごとの外輪垂れ葉房＋内輪立ち葉房＋
- * 頂上のスパイク（層状の葉房の塊として読める — 块フィラーは無い）。
+ * 頂上のスパイク（層状の葉房の塊として読める — 塊フィラーは無い）。
  *
  * - 輪郭: prof(t) は Sin 系の細長い楕円-円錐。最大半径 R=0.17
  *   （instanceScale と合わせて樹冠幅 ≈ 樹高の 20〜25%）。
@@ -364,7 +364,7 @@ export function buildCedarCrownGeometry(detail: 'near' | 'far'): THREE.BufferGeo
    * 葉房1本: 根取り点 r0（半径オフセット）から (cx,sz) 方向へ伸び、
    * droopA·u − u^droopB の弧でたわむ鋸牙縁クアドストリップ。外輪は
    * droopB 大（強い垂れ）、内輪は droopB 小（上向き）で whorl 間の隙間を
-   * 葉で埋める（旧 tetra 塊フィラーの置換 — 块の貼り出しを出さない）。
+   * 葉で埋める（旧 tetra 塊フィラーの置換 — 塊の貼り出しを出さない）。
    */
   const emitFrond = (
     r0: number,
@@ -1645,7 +1645,7 @@ export function buildBambooGeometry(): THREE.BufferGeometry {
   return mergeColoredParts(parts, rand)
 }
 
-/** 芦/葦の1茎: 弧状のブレード4枚 + 穗（bankGrass 根元 → riceStraw 先） */
+/** 芦/葦の1茎: 弧状のブレード4枚 + 穂（bankGrass 根元 → riceStraw 先） */
 export function buildReedGeometry(): THREE.BufferGeometry {
   const rand = mulberry32(WORLD.seed * 977 + 67)
   const parts: PartSpec[] = []
@@ -1894,7 +1894,7 @@ export function buildCedarConeGeometry(): THREE.BufferGeometry {
   return g
 }
 
-/** イネの房: 弧状ブレード5枚 + 黄金の穗2本（fieldCrop ↔ riceStraw） */
+/** イネの房: 弧状ブレード5枚 + 黄金の穂2本（fieldCrop ↔ riceStraw） */
 export function buildRiceTuftGeometry(): THREE.BufferGeometry {
   const rand = mulberry32(WORLD.seed * 977 + 101)
   const parts: PartSpec[] = []
@@ -1920,7 +1920,7 @@ export function buildRiceTuftGeometry(): THREE.BufferGeometry {
       matrix: bladeMatrix(yaw, 0.08 + rand() * 0.22, 0, 0, 0),
     })
   }
-  // 穗: 上寄りから外側へ垂れる金色の cone
+  // 穂: 上寄りから外側へ垂れる金色の cone
   for (let i = 0; i < 2; i++) {
     const yaw = rand() * Math.PI * 2
     const head = new THREE.ConeGeometry(0.018, 0.15, 4)

@@ -8,11 +8,11 @@
  * 古さの表現（テクスチャレベル、すべてノイズ由来・シード付き）:
  * - 漆喰壁: large stain（煤・雨 Dirt）＋縦の雨 streak＋細裂け＋はがれ
  *   （下地の土壁が露出）＋全体的な灰化
- * - 木: 銀白色风化 patch＋縦の暗 streak＋木目の裂痕（check）＋脏の
+ * - 木: 銀白色風化 patch＋縦の暗 streak＋木目の裂痕（check）＋汚れの
  *    stacking＋全体に暗く
- * - 瓦: 瓦ごとの色ズレ（替え瓦・风化差）＋溝の苔＋地衣＋煤＋かけら
+ * - 瓦: 瓦ごとの色ズレ（替え瓦・風化差）＋溝の苔＋地衣＋煤＋かけら
  *   （陶器の素地が露出）
- * - 茅葺: 苔・藻＋銀白色风化＋雨 Dirt＋腐れ patch
+ * - 茅葺: 苔・藻＋銀白色風化＋雨 Dirt＋腐れ patch
  * - 石: 継ぎ目の苔＋地衣＋濡れた暗 patch
  * - コンクリート: 亀裂＋stain＋苔＋雨 streak
  *
@@ -135,7 +135,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
     },
   })
 
-  // 木（公柱・貫・縁側）: 古木（銀白色风化・縦 streak・木目 check・脏）
+  // 木（公柱・貫・縁側）: 古木（銀白色風化・縦 streak・木目 check・汚れ）
   const wood = makeTextureSet({
     size: TEX_SIZE,
     seed: S + 102,
@@ -144,13 +144,13 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
       const grain = 0.5 + 0.5 * Math.sin(v * Math.PI * 80 + n.fbm(u, v, 3, 3) * 9)
       const mottle = n.fbm(u, v, 6, 3)
       const fine = n.hash(u, v, 64)
-      // 銀白色风化 patch
+      // 銀白色風化 patch
       const gray = sstep(0.58, 0.34, n.fbm(u + 0.43, v + 0.27, 3, 2))
       // 縦の暗 streak
       const streakDark = sstep(0.66, 0.34, rainStreak(u + 0.61, v + 0.19, S + 213))
       // 木目の裂痕（v 方向に伸びる細い線）
       const chk = crackMask(vnoise(u, v, 34, 2, S + 214), 0.05)
-      // 脏の stacking
+      // 汚れの stacking
       const grime = sstep(0.55, 0.85, n.fbm(u + 0.59, v + 0.41, 5, 3))
       const base = 206 * (0.86 + 0.16 * grain) * (0.95 + 0.05 * mottle) * (0.97 + 0.03 * fine)
       let r = base
@@ -181,7 +181,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
     },
   })
 
-  // -dark 木: 古く黒ずんだ木（灰化 patch + streak + check + 脏）
+  // -dark 木: 古く黒ずんだ木（灰化 patch + streak + check + 汚れ）
   const woodDark = makeTextureSet({
     size: TEX_SIZE,
     seed: S + 103,
@@ -233,7 +233,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
       const cellR = hash2D(row * 31 + 7, 5, S + 11)
       const cov = Math.abs(Math.sin(u * Math.PI * 9))
       const speck = n.hash(u, v, 128)
-      // 瓦ごとのトーン（替え瓦・风化度の差）
+      // 瓦ごとのトーン（替え瓦・風化度の差）
       const tileTone = hash2D(row * 9 + Math.floor(u * 9), 41, S + 19)
       // 溝の苔（へこみに溜まる）
       const moss = sstep(0.5, 0.15, groove) * sstep(0.35, 0.75, n.fbm(u + 0.71, v + 0.37, 6, 3))
@@ -273,7 +273,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
     },
   })
 
-  // 茅葺: 古茅（苔・藻 + 銀白色风化 + 雨 Dirt + 腐れ patch）
+  // 茅葺: 古茅（苔・藻 + 銀白色風化 + 雨 Dirt + 腐れ patch）
   const thatch = makeTextureSet({
     size: TEX_SIZE,
     seed: S + 105,
@@ -314,7 +314,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
     },
   })
 
-  // わら俵: 古わら（灰化 + 脏）
+  // わら俵: 古わら（灰化 + 汚れ）
   const straw = makeTextureSet({
     size: TEX_SIZE,
     seed: S + 106,
@@ -429,7 +429,7 @@ export function createVillageTextures(): Record<Exclude<MatKey, 'glass'>, Textur
     },
   })
 
-  // 竹: 古竹（銀白色风化 patch + 全体的に暗く）
+  // 竹: 古竹（銀白色風化 patch + 全体的に暗く）
   const bamboo = makeTextureSet({
     size: TEX_SIZE,
     seed: S + 109,
